@@ -95,19 +95,27 @@ export function createStoryKey(title: string) {
   return storyTokens(title).sort().slice(0, 14).join('-').slice(0, 120) || 'general-market-update';
 }
 
-function articlesMatch(left: PopulatedNewsArticle, right: PopulatedNewsArticle) {
-  const hoursApart = Math.abs(new Date(left.publishedAt).getTime() - new Date(right.publishedAt).getTime()) / 3_600_000;
+type ArticleFeatures = { time: number; key: string; keyTokens: string[]; titleTokens: string[]; stocks: Set<string> };
+
+const articleFeatures = (article: PopulatedNewsArticle): ArticleFeatures => {
+  const key = article.storyKey ? createStoryKey(article.storyKey) : createStoryKey(article.title);
+  return {
+    time: new Date(article.publishedAt).getTime(),
+    key,
+    keyTokens: storyTokens(key),
+    titleTokens: storyTokens(article.title),
+    stocks: new Set(article.mentionedStocks.map((stock) => stock.symbol)),
+  };
+};
+
+function articlesMatch(left: ArticleFeatures, right: ArticleFeatures) {
+  const hoursApart = Math.abs(left.time - right.time) / 3_600_000;
   if (hoursApart > 96) return false;
-  const leftKey = left.storyKey ? createStoryKey(left.storyKey) : createStoryKey(left.title);
-  const rightKey = right.storyKey ? createStoryKey(right.storyKey) : createStoryKey(right.title);
-  if (leftKey === rightKey && leftKey !== 'general-market-update') return true;
-  const leftTokens = storyTokens(left.title);
-  const rightTokens = storyTokens(right.title);
-  const titleSimilarity = similarity(leftTokens, rightTokens);
+  if (left.key === right.key && left.key !== 'general-market-update') return true;
+  const titleSimilarity = similarity(left.titleTokens, right.titleTokens);
   if (titleSimilarity >= 0.56) return true;
-  const leftStocks = new Set(left.mentionedStocks.map((stock) => stock.symbol));
-  const stocksOverlap = right.mentionedStocks.some((stock) => leftStocks.has(stock.symbol));
-  return stocksOverlap && (titleSimilarity >= 0.3 || similarity(storyTokens(leftKey), storyTokens(rightKey)) >= 0.45);
+  const stocksOverlap = [...right.stocks].some((symbol) => left.stocks.has(symbol));
+  return stocksOverlap && (titleSimilarity >= 0.3 || similarity(left.keyTokens, right.keyTokens) >= 0.45);
 }
 
 function toStory(articles: PopulatedNewsArticle[]): NewsStoryRecord {
@@ -139,19 +147,23 @@ function toStory(articles: PopulatedNewsArticle[]): NewsStoryRecord {
 }
 
 export function clusterNewsArticles(articles: PopulatedNewsArticle[]) {
-  const groups: WorkingStory[] = [];
-  for (const article of [...articles].sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())) {
-    const existing = groups.find((group) => group.articles.some((candidate) => articlesMatch(article, candidate)));
+  const groups: Array<WorkingStory & { features: ArticleFeatures[] }> = [];
+  const sorted = [...articles].sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+  for (const article of sorted) {
+    const features = articleFeatures(article);
+    const existing = groups.find((group) => group.features.some((candidate) => articlesMatch(features, candidate)));
     if (existing) {
       existing.articles.push(article);
+      existing.features.push(features);
       Object.assign(existing, toStory(existing.articles));
-    } else groups.push({ ...toStory([article]), articles: [article] });
+    } else groups.push({ ...toStory([article]), articles: [article], features: [features] });
   }
-  return groups.map(({ articles: _articles, ...story }) => story);
+  return groups.map(({ articles: _articles, features: _features, ...story }) => story);
 }
 
 const newsArticleQuery = (filter: FilterQuery<InstanceType<typeof Article>>) => Article.find(filter)
   .sort({ publishedAt: -1, _id: -1 })
+  .allowDiskUse(true)
   .select('title url description publishedAt sentimentLabel sentimentScore sentimentConfidence sentimentReason sentimentMethod storyKey storySummary mentionedStocks publisher analyzedAt')
   .populate('publisher', 'name website')
   .populate({ path: 'mentionedStocks', select: 'symbol companyName exchange aliases', match: { active: { $ne: false } } });
@@ -211,7 +223,9 @@ export async function getNewsArchive(options: { page?: number; limit?: number; s
     stock = await Stock.findOne({ active: { $ne: false }, $or: [{ symbol: normalized }, { aliases: normalized }] }).select('_id symbol companyName exchange aliases').lean() as unknown as NewsArchiveStock | null;
     if (!stock) return null;
   }
-  const allStories = stock ? await getVerifiedStockStories(stock) : clusterNewsArticles(await newsArticleQuery(filter).lean() as unknown as PopulatedNewsArticle[]);
+  // Bound the archive scan to the newest articles so MongoDB does not need a full-collection sort.
+  const archiveArticles = stock ? null : await newsArticleQuery(filter).limit(1000).lean() as unknown as PopulatedNewsArticle[];
+  const allStories = stock ? await getVerifiedStockStories(stock) : clusterNewsArticles(archiveArticles || []);
   const counts = { ALL: allStories.length, BULLISH: 0, BEARISH: 0, NEUTRAL: 0 };
   for (const story of allStories) counts[story.sentimentLabel]++;
   const filteredStories = options.sentiment ? allStories.filter((story) => story.sentimentLabel === options.sentiment) : allStories;
