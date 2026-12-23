@@ -80,30 +80,30 @@ export type NewsStoryRecord = {
   mentionedStocks: Array<{ _id: string; symbol: string; companyName: string; exchange: string }>;
   sources: NewsStorySource[]; articleCount: number;
 };
-type WorkingStory = NewsStoryRecord & { articles: PopulatedNewsArticle[] };
 
 const storyStopWords = new Set(['about', 'after', 'amid', 'and', 'are', 'for', 'from', 'heres', 'into', 'latest', 'live', 'market', 'markets', 'news', 'over', 'shares', 'stock', 'stocks', 'that', 'the', 'their', 'this', 'to', 'watch', 'week', 'why', 'with']);
 const storyTokens = (value: string) => [...new Set(value.toLowerCase().replace(/[^a-z0-9&]+/g, ' ').split(/\s+/).filter((token) => token.length >= 3 && !storyStopWords.has(token)))];
-const similarity = (left: string[], right: string[]) => {
-  if (!left.length || !right.length) return 0;
-  const rightSet = new Set(right);
-  const intersection = left.filter((token) => rightSet.has(token)).length;
-  return intersection / new Set([...left, ...right]).size;
+const similarity = (left: Set<string>, right: Set<string>) => {
+  if (!left.size || !right.size) return 0;
+  const [small, large] = left.size <= right.size ? [left, right] : [right, left];
+  let intersection = 0;
+  for (const token of small) if (large.has(token)) intersection++;
+  return intersection / (left.size + right.size - intersection);
 };
 
 export function createStoryKey(title: string) {
   return storyTokens(title).sort().slice(0, 14).join('-').slice(0, 120) || 'general-market-update';
 }
 
-type ArticleFeatures = { time: number; key: string; keyTokens: string[]; titleTokens: string[]; stocks: Set<string> };
+type ArticleFeatures = { time: number; key: string; keyTokens: Set<string>; titleTokens: Set<string>; stocks: Set<string> };
 
 const articleFeatures = (article: PopulatedNewsArticle): ArticleFeatures => {
   const key = article.storyKey ? createStoryKey(article.storyKey) : createStoryKey(article.title);
   return {
     time: new Date(article.publishedAt).getTime(),
     key,
-    keyTokens: storyTokens(key),
-    titleTokens: storyTokens(article.title),
+    keyTokens: new Set(storyTokens(key)),
+    titleTokens: new Set(storyTokens(article.title)),
     stocks: new Set(article.mentionedStocks.map((stock) => stock.symbol)),
   };
 };
@@ -147,7 +147,7 @@ function toStory(articles: PopulatedNewsArticle[]): NewsStoryRecord {
 }
 
 export function clusterNewsArticles(articles: PopulatedNewsArticle[]) {
-  const groups: Array<WorkingStory & { features: ArticleFeatures[] }> = [];
+  const groups: Array<{ articles: PopulatedNewsArticle[]; features: ArticleFeatures[] }> = [];
   const sorted = [...articles].sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   for (const article of sorted) {
     const features = articleFeatures(article);
@@ -155,10 +155,9 @@ export function clusterNewsArticles(articles: PopulatedNewsArticle[]) {
     if (existing) {
       existing.articles.push(article);
       existing.features.push(features);
-      Object.assign(existing, toStory(existing.articles));
-    } else groups.push({ ...toStory([article]), articles: [article], features: [features] });
+    } else groups.push({ articles: [article], features: [features] });
   }
-  return groups.map(({ articles: _articles, features: _features, ...story }) => story);
+  return groups.map((group) => toStory(group.articles));
 }
 
 const newsArticleQuery = (filter: FilterQuery<InstanceType<typeof Article>>) => Article.find(filter)
@@ -213,19 +212,34 @@ export async function getMarketNewsHighlights(hours = 72, perTone = 5) {
   return { bullish: stories.filter((story) => story.sentimentLabel === 'BULLISH').slice(0, safeLimit), bearish: stories.filter((story) => story.sentimentLabel === 'BEARISH').slice(0, safeLimit), windowHours: safeHours, asOf: new Date().toISOString() };
 }
 
+const ARCHIVE_CACHE_TTL_MS = 120_000;
+let archiveCache: { expiresAt: number; stories: NewsStoryRecord[] } | null = null;
+let archiveBuild: Promise<NewsStoryRecord[]> | null = null;
+
+async function getArchiveStories() {
+  if (archiveCache && archiveCache.expiresAt > Date.now()) return archiveCache.stories;
+  if (!archiveBuild) {
+    archiveBuild = (async () => {
+      // Bound the archive scan to the newest articles so MongoDB does not need a full-collection sort.
+      const archiveArticles = await newsArticleQuery({ sentimentProcessed: true }).limit(1000).lean() as unknown as PopulatedNewsArticle[];
+      const stories = clusterNewsArticles(archiveArticles);
+      archiveCache = { expiresAt: Date.now() + ARCHIVE_CACHE_TTL_MS, stories };
+      return stories;
+    })().finally(() => { archiveBuild = null; });
+  }
+  return archiveBuild;
+}
+
 export async function getNewsArchive(options: { page?: number; limit?: number; sentiment?: NewsSentimentLabel; symbol?: string }) {
   const page = Math.max(1, Math.floor(options.page || 1));
   const limit = Math.max(1, Math.min(Math.floor(options.limit || 20), 50));
-  const filter: FilterQuery<InstanceType<typeof Article>> = { sentimentProcessed: true };
   let stock: NewsArchiveStock | null = null;
   if (options.symbol) {
     const normalized = options.symbol.trim().toUpperCase();
     stock = await Stock.findOne({ active: { $ne: false }, $or: [{ symbol: normalized }, { aliases: normalized }] }).select('_id symbol companyName exchange aliases').lean() as unknown as NewsArchiveStock | null;
     if (!stock) return null;
   }
-  // Bound the archive scan to the newest articles so MongoDB does not need a full-collection sort.
-  const archiveArticles = stock ? null : await newsArticleQuery(filter).limit(1000).lean() as unknown as PopulatedNewsArticle[];
-  const allStories = stock ? await getVerifiedStockStories(stock) : clusterNewsArticles(archiveArticles || []);
+  const allStories = stock ? await getVerifiedStockStories(stock) : await getArchiveStories();
   const counts = { ALL: allStories.length, BULLISH: 0, BEARISH: 0, NEUTRAL: 0 };
   for (const story of allStories) counts[story.sentimentLabel]++;
   const filteredStories = options.sentiment ? allStories.filter((story) => story.sentimentLabel === options.sentiment) : allStories;

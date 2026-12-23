@@ -25,7 +25,7 @@ export function NewsPage() {
 
   useEffect(() => {
     setData(null); setError('');
-    api.get<NewsArchive>('/news', { params: { page, limit: 20, ...(filter !== 'ALL' ? { sentiment: filter } : {}), ...(stock ? { stock } : {}) } })
+    api.get<NewsArchive>('/news', { timeout: 45_000, params: { page, limit: 20, ...(filter !== 'ALL' ? { sentiment: filter } : {}), ...(stock ? { stock } : {}) } })
       .then(({ data: response }) => setData(response))
       .catch((requestError) => setError(getApiErrorMessage(requestError, 'News could not be loaded.')));
   }, [filter, page, stock]);
