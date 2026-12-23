@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env } from './config/env.js';
@@ -35,13 +36,14 @@ app.use('/api/news', newsRoutes);
 // Catch unmatched /api routes with JSON 404 before static serving
 app.use('/api', (_req, res) => res.status(404).json({ message: 'Route not found' }));
 
-// Render runs the API separately from the Vercel frontend. Enable this only
-// when deploying the combined Docker application.
-if (process.env.SERVE_CLIENT === 'true') {
-  const clientDist = path.resolve(__dirname, '../../client/dist');
+// Serve the built client from the same server when client/dist exists.
+// Set SERVE_CLIENT=false to run the API alone (for a separate frontend host).
+const clientDist = path.resolve(__dirname, '../../client/dist');
+const clientIndex = path.join(clientDist, 'index.html');
+if (process.env.SERVE_CLIENT !== 'false' && fs.existsSync(clientIndex)) {
   app.use(express.static(clientDist));
   app.get('/{*splat}', (_req, res) => {
-    res.sendFile(path.join(clientDist, 'index.html'));
+    res.sendFile(clientIndex);
   });
 }
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
