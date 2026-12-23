@@ -25,6 +25,7 @@ export async function databaseFirstMarketData<T extends Record<string, unknown>>
   kind: MarketDataCacheKind,
   load: () => Promise<T>,
   maxStaleMs: number,
+  ttlFor?: (data: T) => number,
 ): Promise<T & { cache: CacheMetadata }> {
   const key = cacheKey(stock, kind);
   const existing = await MarketDataCache.findOne({ key }).lean();
@@ -41,7 +42,8 @@ export async function databaseFirstMarketData<T extends Record<string, unknown>>
     }
     const data = await refresh;
     const fetchedAt = new Date();
-    const expiresAt = new Date(fetchedAt.getTime() + MARKET_DATA_TTL[kind]);
+    const ttlMs = ttlFor ? ttlFor(data) : MARKET_DATA_TTL[kind];
+    const expiresAt = new Date(fetchedAt.getTime() + ttlMs);
     await MarketDataCache.updateOne({ key }, {
       $set: { key, symbol: stock.symbol, exchange: stock.exchange, kind, data, fetchedAt, expiresAt },
       $unset: { lastError: 1, lastErrorAt: 1 },

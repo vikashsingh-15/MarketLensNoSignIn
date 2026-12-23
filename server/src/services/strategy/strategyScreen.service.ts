@@ -124,6 +124,11 @@ async function scanOne(stock: IStock & { _id: Types.ObjectId }) {
   let core: CoreData;
   try { core = await getCoreMarketData(stock); }
   catch (error) { await markMarketDataError(stock._id, error); throw error; }
+  if (core.degraded) {
+    const error = new Error(`Yahoo Finance market data is incomplete for ${stock.symbol}; scan skipped`);
+    await markMarketDataError(stock._id, error);
+    throw error;
+  }
   let history: HistoryData | undefined;
   try { history = await getHistoricalQualityData(stock); }
   catch (error) { console.warn(`Yahoo Finance history failed for ${stock.symbol}:`, error instanceof Error ? error.message : error); }

@@ -279,6 +279,7 @@ export function evaluateQuantSignals(core: CoreData, history: MarketHistory) {
 
 export async function calculateAndSaveQuantSignals(stock: IStock & { _id: Types.ObjectId }, core?: CoreData) {
   const [resolvedCore, history] = await Promise.all([core || getCoreMarketData(stock), getDailyMarketHistory(stock)]);
+  if (resolvedCore.degraded) throw new Error(`Yahoo Finance market data is incomplete for ${stock.symbol}; quant scan skipped`);
   const result = evaluateQuantSignals(resolvedCore, history);
   await QuantSignalResult.updateOne({ stock: stock._id }, { $set: result }, { upsert: true });
   return result;
