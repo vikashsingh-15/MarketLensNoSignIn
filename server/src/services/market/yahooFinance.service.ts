@@ -2,6 +2,7 @@ import YahooFinance from 'yahoo-finance2';
 import type { IStock } from '../../models/Stock.js';
 import { MARKET_DATA_TTL, databaseFirstMarketData } from './marketDataCache.service.js';
 import { textExplicitlyMentionsStock } from '../stock/normalization.service.js';
+import { fetchYahooChartRaw, searchYahooNewsRaw } from './yahooRaw.service.js';
 
 const QUOTE_MAX_STALE_MS = 24 * 60 * 60 * 1000;
 const FUNDAMENTAL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -76,22 +77,29 @@ export async function getYahooStockNews(stock: Pick<IStock, 'symbol' | 'companyN
   let lastError: unknown;
   for (const query of searchQueries) {
     try {
-      const result = await yahooFinance.search(query, {
-        quotesCount: 0,
-        newsCount: safeLimit * 2,
-        enableFuzzyQuery: false,
-      });
-      const items = result.news.filter((item) => {
-        const exactRelatedTicker = (item.relatedTickers || []).some((ticker) => canonicalCandidates.has(ticker.toUpperCase()));
+      let rawItems: YahooStockNewsItem[];
+      try {
+        const result = await yahooFinance.search(query, {
+          quotesCount: 0,
+          newsCount: safeLimit * 2,
+          enableFuzzyQuery: false,
+        });
+        rawItems = result.news.map((item) => ({
+          id: item.uuid,
+          title: item.title,
+          url: item.link,
+          publisher: item.publisher || 'Yahoo Finance',
+          publishedAt: item.providerPublishTime,
+          relatedTickers: item.relatedTickers || [],
+        }));
+      } catch (searchError) {
+        console.warn(`Yahoo Finance search failed for ${query}; trying raw search endpoint:`, searchError instanceof Error ? searchError.message : searchError);
+        rawItems = await searchYahooNewsRaw(query, safeLimit * 2);
+      }
+      const items = rawItems.filter((item) => {
+        const exactRelatedTicker = item.relatedTickers.some((ticker) => canonicalCandidates.has(ticker.toUpperCase()));
         return exactRelatedTicker || textExplicitlyMentionsStock(item.title, stock);
-      }).slice(0, safeLimit).map((item) => ({
-        id: item.uuid,
-        title: item.title,
-        url: item.link,
-        publisher: item.publisher || 'Yahoo Finance',
-        publishedAt: item.providerPublishTime,
-        relatedTickers: item.relatedTickers || [],
-      }));
+      }).slice(0, safeLimit);
       if (items.length) {
         stockNewsCache.set(cacheKey, { expiresAt: Date.now() + STOCK_NEWS_CACHE_MS, items });
         return items;
@@ -149,14 +157,89 @@ async function loadQuoteFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'>) 
     };
 }
 
+interface ChartSeriesMeta {
+  currency?: string;
+  regularMarketPrice?: number;
+  chartPreviousClose?: number;
+  previousClose?: number;
+  fiftyTwoWeekLow?: number;
+  fiftyTwoWeekHigh?: number;
+  regularMarketDayHigh?: number;
+  regularMarketDayLow?: number;
+  regularMarketVolume?: number;
+  regularMarketTime?: Date;
+}
+
+interface ChartSeriesQuote {
+  date: Date;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  volume: number | null;
+  adjclose: number | null;
+}
+
+// Uses yahoo-finance2 first and a plain fetch to Yahoo's /v8/finance/chart endpoint second.
+// The plain endpoint needs no crumb, so prices still load when the crumb is blocked.
+async function loadChartSeries(
+  yahooSymbol: string,
+  period1: Date,
+  period2: Date,
+  interval: '1d',
+): Promise<{ meta: ChartSeriesMeta; quotes: ChartSeriesQuote[] }> {
+  try {
+    const chart = await yahooFinance.chart(yahooSymbol, { period1, period2, interval, return: 'array' });
+    const meta = chart.meta;
+    return {
+      meta: {
+        currency: meta.currency,
+        regularMarketPrice: meta.regularMarketPrice ?? undefined,
+        chartPreviousClose: meta.chartPreviousClose ?? undefined,
+        previousClose: meta.previousClose ?? undefined,
+        fiftyTwoWeekLow: meta.fiftyTwoWeekLow ?? undefined,
+        fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh ?? undefined,
+        regularMarketDayHigh: meta.regularMarketDayHigh ?? undefined,
+        regularMarketDayLow: meta.regularMarketDayLow ?? undefined,
+        regularMarketVolume: meta.regularMarketVolume ?? undefined,
+        regularMarketTime: meta.regularMarketTime ? new Date(meta.regularMarketTime) : undefined,
+      },
+      quotes: chart.quotes.map((quote) => ({
+        date: quote.date,
+        open: quote.open ?? null,
+        high: quote.high ?? null,
+        low: quote.low ?? null,
+        close: quote.close ?? null,
+        volume: quote.volume ?? null,
+        adjclose: quote.adjclose ?? null,
+      })),
+    };
+  } catch (error) {
+    console.warn(`Yahoo Finance chart failed for ${yahooSymbol}; trying raw chart endpoint:`, error instanceof Error ? error.message : error);
+    const raw = await fetchYahooChartRaw(yahooSymbol, { period1, period2, interval });
+    return {
+      meta: {
+        currency: raw.meta.currency,
+        regularMarketPrice: raw.meta.regularMarketPrice,
+        chartPreviousClose: raw.meta.chartPreviousClose,
+        previousClose: raw.meta.previousClose,
+        fiftyTwoWeekLow: raw.meta.fiftyTwoWeekLow,
+        fiftyTwoWeekHigh: raw.meta.fiftyTwoWeekHigh,
+        regularMarketDayHigh: raw.meta.regularMarketDayHigh,
+        regularMarketDayLow: raw.meta.regularMarketDayLow,
+        regularMarketVolume: raw.meta.regularMarketVolume,
+        regularMarketTime: typeof raw.meta.regularMarketTime === 'number' ? new Date(raw.meta.regularMarketTime * 1000) : undefined,
+      },
+      quotes: raw.quotes,
+    };
+  }
+}
+
 async function chartQuoteFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) {
   let lastError: unknown;
   for (const yahooSymbol of yahooCandidates(stock)) {
     try {
-      const chart = await yahooFinance.chart(yahooSymbol, {
-        period1: new Date(Date.now() - 24 * 60 * 60 * 1000), period2: new Date(), interval: '1d',
-      });
-      const meta = chart.meta;
+      const { meta } = await loadChartSeries(yahooSymbol, new Date(Date.now() - 24 * 60 * 60 * 1000), new Date(), '1d');
       const currentPrice = numberOrNull(meta.regularMarketPrice ?? undefined);
       const previousClose = numberOrNull(meta.chartPreviousClose ?? meta.previousClose);
       const low = numberOrNull(meta.fiftyTwoWeekLow);
@@ -287,9 +370,7 @@ async function statementCurrencyFor(yahooSymbol: string, period1: Date, period2:
 
 async function inrRateFor(currency: string) {
   if (currency === 'INR') return 1;
-  const chart = await yahooFinance.chart(`${currency}INR=X`, {
-    period1: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), period2: new Date(), interval: '1d',
-  });
+  const chart = await loadChartSeries(`${currency}INR=X`, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), new Date(), '1d');
   const rate = statementNumber(chart.meta.regularMarketPrice ?? undefined);
   if (rate == null || rate <= 0) throw new Error(`No INR conversion rate for ${currency}`);
   return rate;
@@ -297,7 +378,7 @@ async function inrRateFor(currency: string) {
 
 // Yahoo's statement endpoint does not need a crumb. It fills fundamentals
 // when the quoteSummary crumb endpoint is rate limited.
-async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
   let lastError: unknown;
   for (const yahooSymbol of yahooCandidates(stock)) {
     try {
@@ -325,69 +406,79 @@ async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchang
         const parsed = statementNumber(value);
         return parsed == null ? null : parsed * inrRate;
       };
-      const current = latest.row;
-      const previous = rows.length > 1 ? rows.at(-2)!.row : null;
-      const shares = statementNumber(current.ordinarySharesNumber) ?? statementNumber(current.shareIssued);
-      const equity = money(current.stockholdersEquity) ?? money(current.commonStockEquity);
-      const revenue = money(current.totalRevenue) ?? money(current.operatingRevenue);
-      const previousRevenue = previous ? (money(previous.totalRevenue) ?? money(previous.operatingRevenue)) : null;
-      const netIncome = money(current.netIncomeCommonStockholders) ?? money(current.netIncome);
-      const previousNetIncome = previous ? (money(previous.netIncomeCommonStockholders) ?? money(previous.netIncome)) : null;
-      const operatingIncome = money(current.operatingIncome);
-      const totalDebt = money(current.totalDebt);
-      const currentAssets = money(current.currentAssets);
-      const currentLiabilities = money(current.currentLiabilities);
-      const operatingCashFlow = money(current.operatingCashFlow);
-      const capitalExpenditure = money(current.capitalExpenditure);
-      const freeCashFlow = money(current.freeCashFlow) ?? (operatingCashFlow != null && capitalExpenditure != null ? operatingCashFlow + capitalExpenditure : null);
-      const positiveShares = shares != null && shares > 0 ? shares : null;
-      const trailingEps = positiveShares && netIncome != null ? netIncome / positiveShares : null;
-      const bookValuePerShare = positiveShares && equity != null ? equity / positiveShares : null;
-      const returnOnEquity = equity != null && equity > 0 && netIncome != null ? netIncome / equity : null;
-      const debtToEquityRatio = equity != null && equity > 0 && totalDebt != null ? totalDebt / equity : null;
-      const operatingMargin = revenue != null && revenue > 0 && operatingIncome != null && operatingIncome > 0 ? operatingIncome / revenue : null;
-      const profitMargin = revenue != null && revenue > 0 && netIncome != null ? netIncome / revenue : null;
-      const currentRatio = currentAssets != null && currentLiabilities != null && currentLiabilities > 0 ? currentAssets / currentLiabilities : null;
-      const earningsGrowth = previousNetIncome != null && previousNetIncome > 0 && netIncome != null ? netIncome / previousNetIncome - 1 : null;
-      const revenueGrowth = previousRevenue != null && previousRevenue > 0 && revenue != null ? revenue / previousRevenue - 1 : null;
-      const dividendPerShare = money(current.dividendPerShare);
       return {
-        source: 'Yahoo Finance' as const,
         yahooSymbol,
-        updatedAt: new Date().toISOString(),
-        unavailable: false,
-        fallback: true,
-        statementFiscalYearEnd: latest.date.toISOString(),
-        sharesOutstanding: positiveShares,
-        dividendPerShare,
-        currency: 'INR',
-        forwardPE: null as number | null,
-        analystTarget: { mean: null as number | null, median: null as number | null, low: null as number | null, high: null as number | null, analystCount: null as number | null },
-        yahooRecommendation: { key: null as string | null, mean: null as number | null, trend: null },
-        quality: {
-          returnOnEquity, debtToEquityRatio, freeCashFlow, operatingMargin,
-          pegRatio: null as number | null,
-        },
-        screening: {
-          priceToBook: null as number | null,
-          trailingEps,
-          bookValuePerShare,
-          currentRatio,
-          earningsGrowth,
-          revenueGrowth,
-          totalDebt,
-          profitMargin,
-          operatingCashFlow,
-          dividendYield: null as number | null,
-          institutionalOwnership: null as number | null,
-          institutionPositionChange: null as number | null,
-          institutionReportDate: null as string | null,
-          institutionHolderCount: 0,
-        },
+        fiscalYearEnd: latest.date,
+        current: latest.row,
+        previous: rows.length > 1 ? rows.at(-2)!.row : null,
+        money,
       };
     } catch (error) { lastError = error; }
   }
   throw lastError instanceof Error ? lastError : new Error(`Yahoo Finance statements unavailable for ${stock.symbol}`);
+}
+
+async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  const { yahooSymbol, fiscalYearEnd, current, previous, money } = await loadAnnualStatement(stock);
+  const shares = statementNumber(current.ordinarySharesNumber) ?? statementNumber(current.shareIssued);
+  const equity = money(current.stockholdersEquity) ?? money(current.commonStockEquity);
+  const revenue = money(current.totalRevenue) ?? money(current.operatingRevenue);
+  const previousRevenue = previous ? (money(previous.totalRevenue) ?? money(previous.operatingRevenue)) : null;
+  const netIncome = money(current.netIncomeCommonStockholders) ?? money(current.netIncome);
+  const previousNetIncome = previous ? (money(previous.netIncomeCommonStockholders) ?? money(previous.netIncome)) : null;
+  const operatingIncome = money(current.operatingIncome);
+  const totalDebt = money(current.totalDebt);
+  const currentAssets = money(current.currentAssets);
+  const currentLiabilities = money(current.currentLiabilities);
+  const operatingCashFlow = money(current.operatingCashFlow);
+  const capitalExpenditure = money(current.capitalExpenditure);
+  const freeCashFlow = money(current.freeCashFlow) ?? (operatingCashFlow != null && capitalExpenditure != null ? operatingCashFlow + capitalExpenditure : null);
+  const positiveShares = shares != null && shares > 0 ? shares : null;
+  const trailingEps = positiveShares && netIncome != null ? netIncome / positiveShares : null;
+  const bookValuePerShare = positiveShares && equity != null ? equity / positiveShares : null;
+  const returnOnEquity = equity != null && equity > 0 && netIncome != null ? netIncome / equity : null;
+  const debtToEquityRatio = equity != null && equity > 0 && totalDebt != null ? totalDebt / equity : null;
+  const operatingMargin = revenue != null && revenue > 0 && operatingIncome != null && operatingIncome > 0 ? operatingIncome / revenue : null;
+  const profitMargin = revenue != null && revenue > 0 && netIncome != null ? netIncome / revenue : null;
+  const currentRatio = currentAssets != null && currentLiabilities != null && currentLiabilities > 0 ? currentAssets / currentLiabilities : null;
+  const earningsGrowth = previousNetIncome != null && previousNetIncome > 0 && netIncome != null ? netIncome / previousNetIncome - 1 : null;
+  const revenueGrowth = previousRevenue != null && previousRevenue > 0 && revenue != null ? revenue / previousRevenue - 1 : null;
+  const dividendsPaid = money(current.cashDividendsPaid) ?? money(current.commonStockDividendPaid);
+  const dividendPerShare = money(current.dividendPerShare) ?? (positiveShares != null && dividendsPaid != null ? Math.abs(dividendsPaid) / positiveShares : null);
+  return {
+    source: 'Yahoo Finance' as const,
+    yahooSymbol,
+    updatedAt: new Date().toISOString(),
+    unavailable: false,
+    fallback: true,
+    statementFiscalYearEnd: fiscalYearEnd.toISOString(),
+    sharesOutstanding: positiveShares,
+    dividendPerShare,
+    currency: 'INR',
+    forwardPE: null as number | null,
+    analystTarget: { mean: null as number | null, median: null as number | null, low: null as number | null, high: null as number | null, analystCount: null as number | null },
+    yahooRecommendation: { key: null as string | null, mean: null as number | null, trend: null },
+    quality: {
+      returnOnEquity, debtToEquityRatio, freeCashFlow, operatingMargin,
+      pegRatio: null as number | null,
+    },
+    screening: {
+      priceToBook: null as number | null,
+      trailingEps,
+      bookValuePerShare,
+      currentRatio,
+      earningsGrowth,
+      revenueGrowth,
+      totalDebt,
+      profitMargin,
+      operatingCashFlow,
+      dividendYield: null as number | null,
+      institutionalOwnership: null as number | null,
+      institutionPositionChange: null as number | null,
+      institutionReportDate: null as string | null,
+      institutionHolderCount: 0,
+    },
+  };
 }
 
 export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange'>) {
@@ -454,10 +545,7 @@ export async function getDailyMarketHistory(stock: Pick<IStock, 'symbol' | 'exch
     let lastError: unknown;
     for (const yahooSymbol of yahooCandidates(stock)) {
       try {
-        const chart = await yahooFinance.chart(yahooSymbol, {
-          period1: new Date(new Date().setFullYear(new Date().getFullYear() - 4)),
-          period2: new Date(), interval: '1d', return: 'array',
-        });
+        const chart = await loadChartSeries(yahooSymbol, new Date(new Date().setFullYear(new Date().getFullYear() - 4)), new Date(), '1d');
         const candles = chart.quotes.map((quote): DailyMarketCandle | null => {
           if (quote.open == null || quote.high == null || quote.low == null || quote.close == null || quote.volume == null) return null;
           const adjustment = quote.adjclose != null && quote.close !== 0 ? quote.adjclose / quote.close : 1;
@@ -549,7 +637,102 @@ async function loadAdvancedFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'
         netPercentInsiderShares: numberOrNull(insider.netPercentInsiderShares),
       } : null,
       unavailable: false,
+      fallback: false,
+      betaBasis: null as string | null,
+      unavailableMetrics: [] as string[],
     };
+}
+
+// Beta from 1 year of daily closes against the NIFTY 50 index. Price charts do not need a crumb.
+async function computeBetaVsNifty(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  try {
+    const period1 = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+    const period2 = new Date();
+    const indexChart = await loadChartSeries('^NSEI', period1, period2, '1d');
+    const indexByDate = new Map<string, number>();
+    for (const quote of indexChart.quotes) {
+      if (quote.close != null && Number.isFinite(quote.close)) indexByDate.set(quote.date.toISOString().slice(0, 10), quote.close);
+    }
+    let stockQuotes: Array<{ date: Date; close?: number | null }> = [];
+    for (const yahooSymbol of yahooCandidates(stock)) {
+      try {
+        const chart = await loadChartSeries(yahooSymbol, period1, period2, '1d');
+        if (chart.quotes.length > 0) { stockQuotes = chart.quotes; break; }
+      } catch { /* try the next exchange suffix */ }
+    }
+    const pairs = stockQuotes
+      .map((quote) => ({ date: quote.date.toISOString().slice(0, 10), close: quote.close }))
+      .filter((item): item is { date: string; close: number } => item.close != null && Number.isFinite(item.close) && indexByDate.has(item.date));
+    const stockReturns: number[] = [];
+    const indexReturns: number[] = [];
+    for (let i = 1; i < pairs.length; i += 1) {
+      const current = pairs[i]!;
+      const previous = pairs[i - 1]!;
+      const indexNow = indexByDate.get(current.date)!;
+      const indexPrevious = indexByDate.get(previous.date)!;
+      if (!previous.close || !indexPrevious) continue;
+      stockReturns.push(current.close / previous.close - 1);
+      indexReturns.push(indexNow / indexPrevious - 1);
+    }
+    if (stockReturns.length < 60) return null;
+    const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+    const stockMean = mean(stockReturns);
+    const indexMean = mean(indexReturns);
+    let covariance = 0;
+    let variance = 0;
+    for (let i = 0; i < stockReturns.length; i += 1) {
+      const stockDeviation = stockReturns[i]! - stockMean;
+      const indexDeviation = indexReturns[i]! - indexMean;
+      covariance += stockDeviation * indexDeviation;
+      variance += indexDeviation * indexDeviation;
+    }
+    return variance > 0 ? covariance / variance : null;
+  } catch { return null; }
+}
+
+// Build advanced metrics from annual statements and 1-year prices when the crumb is blocked.
+async function loadAdvancedFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  const [core, statement, beta] = await Promise.all([
+    getCoreMarketData(stock),
+    loadAnnualStatement(stock).catch(() => null),
+    computeBetaVsNifty(stock),
+  ]);
+  const price = core.currentPrice;
+  const current = statement?.current;
+  const shares = statement ? statementNumber(current?.ordinarySharesNumber) ?? statementNumber(current?.shareIssued) : null;
+  const positiveShares = shares != null && shares > 0 ? shares : null;
+  const money = statement?.money ?? ((value: unknown) => statementNumber(value));
+  const marketCap = core.marketCap ?? (price != null && positiveShares != null ? price * positiveShares : null);
+  const totalDebt = money(current?.totalDebt);
+  const cash = money(current?.cashCashEquivalentsAndShortTermInvestments) ?? money(current?.cashAndCashEquivalents);
+  const ebit = money(current?.EBIT) ?? money(current?.operatingIncome);
+  const depreciation = money(current?.depreciationAndAmortization) ?? money(current?.reconciledDepreciation);
+  const ebitda = money(current?.normalizedEBITDA) ?? (ebit != null && depreciation != null ? ebit + depreciation : null);
+  const enterpriseValue = marketCap != null && totalDebt != null && cash != null ? marketCap + totalDebt - cash : null;
+  const enterpriseToEbitda = enterpriseValue != null && ebitda != null && ebitda > 0 ? enterpriseValue / ebitda : null;
+  const netIncome = money(current?.netIncomeCommonStockholders) ?? money(current?.netIncome);
+  const trailingEps = core.screening?.trailingEps ?? (positiveShares != null && netIncome != null ? netIncome / positiveShares : null);
+  const dividendsPaid = money(current?.cashDividendsPaid) ?? money(current?.commonStockDividendPaid);
+  const dividendPerShare = money(current?.dividendPerShare) ?? (positiveShares != null && dividendsPaid != null ? Math.abs(dividendsPaid) / positiveShares : null);
+  const dividendYield = price != null && price > 0 && dividendPerShare != null ? dividendPerShare / price : core.screening?.dividendYield ?? null;
+  const payoutRatio = trailingEps != null && trailingEps > 0 && dividendPerShare != null ? dividendPerShare / trailingEps : null;
+  const hasFallbackData = enterpriseToEbitda != null || dividendYield != null || payoutRatio != null || beta != null;
+  return {
+    source: 'Yahoo Finance' as const,
+    yahooSymbol: core.yahooSymbol || statement?.yahooSymbol || null,
+    updatedAt: new Date().toISOString(),
+    unavailable: !hasFallbackData,
+    fallback: hasFallbackData,
+    betaBasis: beta != null ? '1-year daily prices vs NIFTY 50' : null,
+    unavailableMetrics: ['institutionalOwnership', 'insiderActivity'],
+    enterpriseToEbitda,
+    beta,
+    institutionalOwnership: null as number | null,
+    institutionCount: null as number | null,
+    dividendYield,
+    payoutRatio,
+    insiderActivity: null,
+  };
 }
 
 export async function getAdvancedMarketData(stock: Pick<IStock, 'symbol' | 'exchange'>) {
@@ -557,13 +740,20 @@ export async function getAdvancedMarketData(stock: Pick<IStock, 'symbol' | 'exch
     try {
       return await loadAdvancedFromSummary(stock);
     } catch (error) {
-      console.warn(`Yahoo Finance advanced data failed for ${stock.symbol}; returning limited data:`, error instanceof Error ? error.message : error);
-      return {
-        source: 'Yahoo Finance' as const, yahooSymbol: null as string | null, updatedAt: new Date().toISOString(), unavailable: true,
-        enterpriseToEbitda: null as number | null, beta: null as number | null, institutionalOwnership: null as number | null,
-        institutionCount: null as number | null, dividendYield: null as number | null, payoutRatio: null as number | null,
-        insiderActivity: null,
-      };
+      console.warn(`Yahoo Finance advanced data failed for ${stock.symbol}; trying statement fallback:`, error instanceof Error ? error.message : error);
+      try {
+        return await loadAdvancedFallback(stock);
+      } catch (fallbackError) {
+        console.warn(`Yahoo Finance advanced fallback failed for ${stock.symbol}:`, fallbackError instanceof Error ? fallbackError.message : fallbackError);
+        return {
+          source: 'Yahoo Finance' as const, yahooSymbol: null as string | null, updatedAt: new Date().toISOString(),
+          unavailable: true, fallback: false, betaBasis: null as string | null,
+          unavailableMetrics: ['institutionalOwnership', 'insiderActivity'],
+          enterpriseToEbitda: null as number | null, beta: null as number | null, institutionalOwnership: null as number | null,
+          institutionCount: null as number | null, dividendYield: null as number | null, payoutRatio: null as number | null,
+          insiderActivity: null,
+        };
+      }
     }
-  }, FUNDAMENTAL_MAX_STALE_MS, (data) => data.unavailable ? DEGRADED_FALLBACK_TTL_MS : MARKET_DATA_TTL.ADVANCED);
+  }, FUNDAMENTAL_MAX_STALE_MS, (data) => data.unavailable || data.fallback ? DEGRADED_FALLBACK_TTL_MS : MARKET_DATA_TTL.ADVANCED);
 }

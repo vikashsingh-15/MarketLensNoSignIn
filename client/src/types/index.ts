@@ -34,6 +34,7 @@ export interface StockAdvancedMarketData {
   source: 'Yahoo Finance'; yahooSymbol: string; updatedAt: string; enterpriseToEbitda: number | null; beta: number | null;
   institutionalOwnership: number | null; institutionCount: number | null; dividendYield: number | null; payoutRatio: number | null;
   insiderActivity: null | { period: string; buyCount: number; buyShares: number; sellCount: number; sellShares: number | null; netCount: number; netShares: number; netPercentInsiderShares: number | null };
+  unavailable?: boolean; fallback?: boolean; betaBasis?: string | null; unavailableMetrics?: string[];
   cache: CacheMetadata;
 }
 export type CorporateEventType = 'EARNINGS' | 'DIVIDEND' | 'MERGER' | 'BUYBACK' | 'BONUS' | 'SPLIT' | 'FUND_RAISE' | 'AGM' | 'BOARD_MEETING' | 'OTHER';

@@ -192,15 +192,17 @@ export function StockDetailsPage() {
     </section>
 
     <section className="panel advanced-panel">
-        <div className="panel-heading"><div><h2>Advanced &amp; Situational Metrics</h2><p>Fetched only when requested to keep normal stock loading light</p></div>{!advanced && <button className="secondary-button" onClick={loadAdvanced} disabled={advancedLoading}><RefreshCw size={15} className={advancedLoading ? 'spin' : ''}/>{advancedLoading ? 'Loading…' : 'Load advanced metrics'}</button>}</div>
+        <div className="panel-heading"><div><h2>Advanced &amp; Situational Metrics</h2><p>Fetched only when requested to keep normal stock loading light</p></div>{(!advanced || advanced.unavailable) && <button className="secondary-button" onClick={loadAdvanced} disabled={advancedLoading}><RefreshCw size={15} className={advancedLoading ? 'spin' : ''}/>{advancedLoading ? 'Loading…' : 'Load advanced metrics'}</button>}</div>
       {advancedError && <div className="inline-error">{advancedError}</div>}
-      {advanced && <div className="quality-grid advanced-grid">
+      {advanced?.unavailable && <div className="advanced-placeholder"><p>Yahoo Finance did not return advanced metrics for {symbol}. Its cookie check is blocked right now. Try again later.</p></div>}
+      {advanced?.fallback && <div className="advanced-placeholder"><p>Yahoo&apos;s cookie check is blocked right now. EV/EBITDA, dividend yield, payout ratio, and beta are calculated from annual statements and 1-year prices. Institutional ownership and insider activity need Yahoo cookies, so they stay blank.</p></div>}
+      {advanced && !advanced.unavailable && <div className="quality-grid advanced-grid">
         <QualityCard label="EV / EBITDA" value={ratio(advanced.enterpriseToEbitda)} description="Debt-aware valuation for cross-company comparisons."/>
-        <QualityCard label="Beta" value={ratio(advanced.beta, '')} description="Sensitivity to broad market movements."/>
-        <QualityCard label="Institutional Ownership" value={decimalPercent(advanced.institutionalOwnership)} description={`${advanced.institutionCount ?? 0} reported institutional holders.`}/>
+        <QualityCard label="Beta" value={ratio(advanced.beta, '')} description={advanced.betaBasis ? `Calculated from ${advanced.betaBasis}.` : 'Sensitivity to broad market movements.'}/>
+        <QualityCard label="Institutional Ownership" value={decimalPercent(advanced.institutionalOwnership)} description={advanced.fallback ? 'Needs Yahoo cookies; blocked right now.' : `${advanced.institutionCount ?? 0} reported institutional holders.`}/>
         <QualityCard label="Dividend Yield" value={decimalPercent(advanced.dividendYield)} description="Income return relative to the current share price."/>
         <QualityCard label="Payout Ratio" value={decimalPercent(advanced.payoutRatio)} description="Share of earnings distributed as dividends."/>
-        <QualityCard label={`Insider Activity${advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}`} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? `${advanced.insiderActivity.buyCount} reported buys and ${advanced.insiderActivity.sellCount} reported sells; interpret scheduled sales with care.` : 'No insider activity data is available.'}/>
+        <QualityCard label={`Insider Activity${advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}`} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? `${advanced.insiderActivity.buyCount} reported buys and ${advanced.insiderActivity.sellCount} reported sells; interpret scheduled sales with care.` : advanced.fallback ? 'Needs Yahoo cookies; blocked right now.' : 'No insider activity data is available.'}/>
       </div>}
       {!advanced && !advancedLoading && !advancedError && <div className="advanced-placeholder"><Gauge size={24}/><p>EV/EBITDA, beta, ownership, insider activity, dividend yield, and payout ratio are not fetched until you ask.</p></div>}
     </section>
