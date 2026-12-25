@@ -37,6 +37,19 @@ export interface StockAdvancedMarketData {
   unavailable?: boolean; fallback?: boolean; betaBasis?: string | null; unavailableMetrics?: string[];
   cache: CacheMetadata;
 }
+export type FairValueMethodKey = 'GRAHAM_NUMBER' | 'GRAHAM_GROWTH' | 'RELATIVE_PE' | 'DCF';
+export interface FairValueMethod { key: FairValueMethodKey; name: string; fairValue: number | null; description: string; note: string | null }
+export interface StockValuation {
+  source: 'MarketLens calculation'; yahooSymbol: string | null; updatedAt: string; currency: string;
+  currentPrice: number | null; statementFiscalYearEnd: string | null;
+  methods: FairValueMethod[];
+  summary: { fairValueLow: number | null; fairValueHigh: number | null; fairValueMedian: number | null; marginOfSafetyPercent: number; buyBelowPrice: number | null; upsidePercent: number | null; methodCount: number };
+  assumptions?: { aaaBondYield: number; marginOfSafety: number };
+  guidance: Array<{ stockType: string; method: string }>;
+  notes: string[];
+  unavailable: boolean;
+  cache: CacheMetadata;
+}
 export type CorporateEventType = 'EARNINGS' | 'DIVIDEND' | 'MERGER' | 'BUYBACK' | 'BONUS' | 'SPLIT' | 'FUND_RAISE' | 'AGM' | 'BOARD_MEETING' | 'OTHER';
 export interface CorporateEvent { _id: string; stock?: Stock; source: 'BSE' | 'YAHOO' | 'NSE'; bseCode?: string; securityName: string; eventType: CorporateEventType; eventTypes?: CorporateEventType[]; purpose: string; eventDate: string; status: 'SCHEDULED' | 'REVISED'; sourceUrl: string; dividendAmount?: number }
 export interface CalendarFocus { date: string; events: CorporateEvent[]; total: number }

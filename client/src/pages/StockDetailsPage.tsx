@@ -8,7 +8,7 @@ import { RecommendationBadge } from '../components/RecommendationBadge';
 import { RecommendationsTable } from '../components/RecommendationsTable';
 import { NewsSentimentFeed } from '../components/NewsSentimentFeed';
 import { api, getApiErrorMessage } from '../services/api';
-import type { Analytics, QuantSignal, QuantSignalResult, Recommendation, Stock, StockAdvancedMarketData, StockMarketData, StockNewsSentiment, StrategyKey, StrategyScreenResult } from '../types';
+import type { Analytics, QuantSignal, QuantSignalResult, Recommendation, Stock, StockAdvancedMarketData, StockMarketData, StockNewsSentiment, StockValuation, StrategyKey, StrategyScreenResult } from '../types';
 import { formatCurrency } from '../utils/format';
 
 const hasNumber = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -44,6 +44,11 @@ export function StockDetailsPage() {
   const [advanced, setAdvanced] = useState<StockAdvancedMarketData | null>(null);
   const [advancedLoading, setAdvancedLoading] = useState(false);
   const [advancedError, setAdvancedError] = useState('');
+  const [valuation, setValuation] = useState<StockValuation | null>(null);
+  const [valuationLoading, setValuationLoading] = useState(true);
+  const [valuationError, setValuationError] = useState('');
+  const [aaaBondYield, setAaaBondYield] = useState('8');
+  const [marginOfSafety, setMarginOfSafety] = useState('25');
   const [strategyScreens, setStrategyScreens] = useState<StrategyScreenResult[]>([]);
   const [strategyLoading, setStrategyLoading] = useState(true);
   const [strategyError, setStrategyError] = useState('');
@@ -117,6 +122,24 @@ export function StockDetailsPage() {
     return () => { cancelled = true; };
   }, [symbol]);
 
+  const loadValuation = async () => {
+    setValuationLoading(true); setValuationError('');
+    try {
+      const { data: response } = await api.get<StockValuation>(`/stocks/${symbol}/valuation`, {
+        params: { aaaBondYield, marginOfSafety },
+      });
+      setValuation(response);
+    }
+    catch (error) { setValuationError(getApiErrorMessage(error, `Fair value estimates are unavailable for ${symbol}.`)); }
+    finally { setValuationLoading(false); }
+  };
+
+  useEffect(() => {
+    setValuation(null); setValuationError('');
+    void loadValuation();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol]);
+
   const loadAdvanced = async () => {
     setAdvancedLoading(true); setAdvancedError('');
     try { const { data: response } = await api.get(`/stocks/${symbol}/market-data/advanced`); setAdvanced(response); }
@@ -169,6 +192,35 @@ export function StockDetailsPage() {
         </div>
       </section>
     </>}
+
+    <section className="panel fair-value-panel">
+      <div className="panel-heading"><div><h2>Fair Value Estimates</h2><p>Four standard formulas using the annual statements and current price, shown as a range</p></div><button className="secondary-button" onClick={loadValuation} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button></div>
+      <div className="fair-value-controls">
+        <label>AAA bond yield (%)<input type="number" min="4" max="20" step="0.1" value={aaaBondYield} onChange={(event) => setAaaBondYield(event.target.value)}/></label>
+        <label>Margin of safety (%)<input type="number" min="0" max="60" step="1" value={marginOfSafety} onChange={(event) => setMarginOfSafety(event.target.value)}/></label>
+        <button className="secondary-button" onClick={() => void loadValuation()} disabled={valuationLoading}>Apply assumptions</button>
+        <p>AAA bond yield changes the Graham growth formula. Margin of safety changes the buy-below price. Values use the cached statements, so they do not call Yahoo again.</p>
+      </div>
+      {valuationError && <div className="inline-error">{valuationError}</div>}
+      {valuationLoading && !valuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
+      {valuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
+      {valuation && !valuation.unavailable && <>
+        <div className="quality-grid">
+          <QualityCard label="Fair Value Range" value={valuation.summary.fairValueLow != null && valuation.summary.fairValueHigh != null ? `${marketCurrency(valuation.summary.fairValueLow)} – ${marketCurrency(valuation.summary.fairValueHigh)}` : dash} description={`Lowest to highest of ${valuation.summary.methodCount} available method(s).`}/>
+          <QualityCard label="Fair Value (Median)" value={marketCurrency(valuation.summary.fairValueMedian)} description={valuation.summary.upsidePercent != null ? `${valuation.summary.upsidePercent >= 0 ? '+' : ''}${valuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(valuation.currentPrice)}` : 'Median of the available methods.'}/>
+          <QualityCard label={`Buy Below (${Math.round(valuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)`} value={marketCurrency(valuation.summary.buyBelowPrice)} description="Median fair value minus the margin of safety."/>
+        </div>
+        <div className="quality-grid advanced-grid">
+          {valuation.methods.map((method) => <QualityCard key={method.key} label={method.name} value={marketCurrency(method.fairValue)} description={method.note ?? method.description}/>)}
+        </div>
+        <details className="fair-value-details">
+          <summary>Show formula assumptions and method guidance</summary>
+          {valuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
+          {valuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
+          {valuation.notes.map((note) => <p key={note}>{note}</p>)}
+        </details>
+      </>}
+    </section>
 
     {newsError && <div className="sync-status error">{newsError}</div>}
     {newsSentiment ? <NewsSentimentFeed data={newsSentiment}/> : !newsError && <section className="panel"><div className="market-data-loading"><span className="spinner"/>Loading ticker news sentiment…</div></section>}

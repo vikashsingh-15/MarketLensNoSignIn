@@ -1,6 +1,6 @@
 import { Schema, model } from 'mongoose';
 
-export const MARKET_DATA_CACHE_KINDS = ['QUOTE', 'DAILY_CHART', 'FUNDAMENTALS', 'FINANCIAL_HISTORY', 'ADVANCED'] as const;
+export const MARKET_DATA_CACHE_KINDS = ['QUOTE', 'DAILY_CHART', 'FUNDAMENTALS', 'FINANCIAL_HISTORY', 'ADVANCED', 'VALUATION'] as const;
 export type MarketDataCacheKind = typeof MARKET_DATA_CACHE_KINDS[number];
 
 export interface IMarketDataCache {

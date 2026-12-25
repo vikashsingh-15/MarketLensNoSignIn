@@ -1,15 +1,17 @@
 import YahooFinance from 'yahoo-finance2';
+import type { QuoteSummaryResult } from 'yahoo-finance2/modules/quoteSummary-iface';
 import type { IStock } from '../../models/Stock.js';
 import { MARKET_DATA_TTL, databaseFirstMarketData } from './marketDataCache.service.js';
 import { textExplicitlyMentionsStock } from '../stock/normalization.service.js';
-import { fetchYahooChartRaw, searchYahooNewsRaw } from './yahooRaw.service.js';
+import { fetchYahooChartRaw, fetchYahooFundamentalsRaw, fetchYahooQuoteSummaryRaw, searchYahooNewsRaw } from './yahooRaw.service.js';
 
-const QUOTE_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+const QUOTE_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const FUNDAMENTAL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const STOCK_NEWS_CACHE_MS = 15 * 60 * 1000;
 const DEGRADED_FALLBACK_TTL_MS = 5 * 60 * 1000;
-const CRUMB_COOLDOWN_MS = 15 * 1000;
+const CRUMB_COOLDOWN_MS = 10 * 60 * 1000;
 const CRUMB_URL_PATTERN = /\/v1\/test\/getcrumb/;
+const COOKIE_URL_PATTERN = /fc\.yahoo\.com/;
 const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -18,11 +20,15 @@ const isCrumbRateLimitError = (error: unknown) => /get crumb|status 429|too many
 let crumbCooldownUntil = 0;
 
 // Retry Yahoo rate limits with backoff. Switch the crumb host between attempts.
+// When Yahoo blocks the crumb or cookie handshake, stop early and cool down so
+// the server does not keep sending requests that will get 429 again.
 const resilientFetch: typeof fetch = async (input, init) => {
   const requestedUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   const crumbRequest = CRUMB_URL_PATTERN.test(requestedUrl);
-  if (crumbRequest && Date.now() < crumbCooldownUntil) throw crumbRateLimitError();
-  const maxAttempts = 4;
+  const cookieRequest = COOKIE_URL_PATTERN.test(requestedUrl);
+  const handshakeRequest = crumbRequest || cookieRequest;
+  if (handshakeRequest && Date.now() < crumbCooldownUntil) throw crumbRateLimitError();
+  const maxAttempts = handshakeRequest ? 2 : 4;
   let lastError: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const target = crumbRequest && attempt % 2 === 1
@@ -33,12 +39,17 @@ const resilientFetch: typeof fetch = async (input, init) => {
       if (!RETRY_STATUSES.has(response.status)) return response;
       lastError = response.status === 429 ? crumbRateLimitError() : new Error(`Yahoo Finance request failed with status ${response.status}`);
       await response.arrayBuffer().catch(() => undefined);
+      if (response.status === 429 && handshakeRequest) {
+        crumbCooldownUntil = Date.now() + CRUMB_COOLDOWN_MS;
+        throw lastError;
+      }
     } catch (error) {
       lastError = error;
+      if (Date.now() < crumbCooldownUntil) throw lastError;
     }
     if (attempt < maxAttempts - 1) await sleep(300 * 2 ** attempt + Math.floor(Math.random() * 200));
   }
-  if (crumbRequest) crumbCooldownUntil = Date.now() + CRUMB_COOLDOWN_MS;
+  if (handshakeRequest) crumbCooldownUntil = Date.now() + CRUMB_COOLDOWN_MS;
   throw lastError instanceof Error ? lastError : new Error('Yahoo Finance request failed');
 };
 
@@ -114,6 +125,7 @@ export async function getYahooStockNews(stock: Pick<IStock, 'symbol' | 'companyN
 type MarketDataModule = 'price' | 'summaryDetail' | 'defaultKeyStatistics' | 'financialData' | 'recommendationTrend' | 'majorHoldersBreakdown' | 'netSharePurchaseActivity' | 'institutionOwnership';
 
 async function quoteSummaryWithFallback(stock: Pick<IStock, 'symbol' | 'exchange'>, modules: MarketDataModule[]) {
+  if (Date.now() < crumbCooldownUntil) throw crumbRateLimitError();
   let lastError: unknown;
   for (const yahooSymbol of yahooCandidates(stock)) {
     try {
@@ -122,6 +134,17 @@ async function quoteSummaryWithFallback(stock: Pick<IStock, 'symbol' | 'exchange
     } catch (error) {
       lastError = error;
       if (isCrumbRateLimitError(error)) break;
+      // Second path: plain REST quoteSummary with a manual cookie + crumb handshake.
+      try {
+        const result = await fetchYahooQuoteSummaryRaw(yahooSymbol, modules) as unknown as QuoteSummaryResult;
+        return { yahooSymbol, result };
+      } catch (rawError) {
+        lastError = rawError;
+        if (isCrumbRateLimitError(rawError)) {
+          crumbCooldownUntil = Date.now() + CRUMB_COOLDOWN_MS;
+          break;
+        }
+      }
     }
   }
   throw lastError instanceof Error ? lastError : new Error(`Yahoo Finance data unavailable for ${stock.symbol}`);
@@ -239,7 +262,8 @@ async function chartQuoteFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) {
   let lastError: unknown;
   for (const yahooSymbol of yahooCandidates(stock)) {
     try {
-      const { meta } = await loadChartSeries(yahooSymbol, new Date(Date.now() - 24 * 60 * 60 * 1000), new Date(), '1d');
+      // 7-day window: the last trading day may be more than 24 hours back after a holiday.
+      const { meta } = await loadChartSeries(yahooSymbol, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), new Date(), '1d');
       const currentPrice = numberOrNull(meta.regularMarketPrice ?? undefined);
       const previousClose = numberOrNull(meta.chartPreviousClose ?? meta.previousClose);
       const low = numberOrNull(meta.fiftyTwoWeekLow);
@@ -376,6 +400,23 @@ async function inrRateFor(currency: string) {
   return rate;
 }
 
+// Reads annual statements from yahoo-finance2 first, then from a plain fetch
+// to the same endpoint. That endpoint needs no crumb.
+async function loadStatementRows(yahooSymbol: string, period1: Date, period2: Date): Promise<StatementRow[]> {
+  try {
+    return await yahooFinance.fundamentalsTimeSeries(yahooSymbol, {
+      period1,
+      period2,
+      type: 'annual',
+      module: 'all',
+      merge: true,
+    }) as unknown as StatementRow[];
+  } catch (error) {
+    console.warn(`Yahoo Finance statement library call failed for ${yahooSymbol}; trying raw statements endpoint:`, error instanceof Error ? error.message : error);
+    return await fetchYahooFundamentalsRaw(yahooSymbol, { period1, period2, type: 'annual' });
+  }
+}
+
 // Yahoo's statement endpoint does not need a crumb. It fills fundamentals
 // when the quoteSummary crumb endpoint is rate limited.
 async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
@@ -384,13 +425,7 @@ async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
     try {
       const period1 = new Date(new Date().getFullYear() - 11, 0, 1);
       const period2 = new Date();
-      const raw = await yahooFinance.fundamentalsTimeSeries(yahooSymbol, {
-        period1,
-        period2,
-        type: 'annual',
-        module: 'all',
-        merge: true,
-      }) as unknown as StatementRow[];
+      const raw = await loadStatementRows(yahooSymbol, period1, period2);
       const rows = raw.map((row) => ({
         date: row.date instanceof Date ? row.date : new Date(String(row.date)),
         row,
@@ -400,7 +435,8 @@ async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
         .sort((a, b) => a.date.getTime() - b.date.getTime());
       const latest = rows.at(-1);
       if (!latest) throw new Error(`No annual statements available for ${yahooSymbol}`);
-      const statementCurrency = await statementCurrencyFor(yahooSymbol, period1, period2) ?? 'INR';
+      const rowCurrency = rows.map(({ row }) => typeof row.currencyCode === 'string' ? row.currencyCode.toUpperCase() : null).find(Boolean) ?? null;
+      const statementCurrency = rowCurrency ?? await statementCurrencyFor(yahooSymbol, period1, period2) ?? 'INR';
       const inrRate = await inrRateFor(statementCurrency);
       const money = (value: unknown) => {
         const parsed = statementNumber(value);
@@ -413,6 +449,64 @@ async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
         previous: rows.length > 1 ? rows.at(-2)!.row : null,
         money,
       };
+    } catch (error) { lastError = error; }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Yahoo Finance statements unavailable for ${stock.symbol}`);
+}
+
+export interface ValuationYear {
+  date: Date;
+  revenue: number | null;
+  netIncome: number | null;
+  freeCashFlow: number | null;
+  totalDebt: number | null;
+  cash: number | null;
+  shares: number | null;
+  equity: number | null;
+  interestExpense: number | null;
+  pretaxIncome: number | null;
+  taxProvision: number | null;
+}
+
+// Annual statement rows converted to INR, used by the fair value estimates.
+export async function loadValuationHistory(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  let lastError: unknown;
+  for (const yahooSymbol of yahooCandidates(stock)) {
+    try {
+      const period1 = new Date(new Date().getFullYear() - 11, 0, 1);
+      const period2 = new Date();
+      const raw = await loadStatementRows(yahooSymbol, period1, period2);
+      const rowCurrency = raw.map((row) => typeof row.currencyCode === 'string' ? row.currencyCode.toUpperCase() : null).find(Boolean) ?? null;
+      const currency = rowCurrency ?? await statementCurrencyFor(yahooSymbol, period1, period2) ?? 'INR';
+      const inrRate = await inrRateFor(currency);
+      const money = (value: unknown) => {
+        const parsed = statementNumber(value);
+        return parsed == null ? null : parsed * inrRate;
+      };
+      const years = raw.map((row): ValuationYear | null => {
+        const date = row.date instanceof Date ? row.date : new Date(String(row.date));
+        if (!Number.isFinite(date.getTime())) return null;
+        const shares = statementNumber(row.ordinarySharesNumber) ?? statementNumber(row.shareIssued);
+        const operatingCashFlow = money(row.operatingCashFlow);
+        const capitalExpenditure = money(row.capitalExpenditure);
+        const year: ValuationYear = {
+          date,
+          revenue: money(row.totalRevenue) ?? money(row.operatingRevenue),
+          netIncome: money(row.netIncomeCommonStockholders) ?? money(row.netIncome),
+          freeCashFlow: money(row.freeCashFlow) ?? (operatingCashFlow != null && capitalExpenditure != null ? operatingCashFlow + capitalExpenditure : null),
+          totalDebt: money(row.totalDebt),
+          cash: money(row.cashCashEquivalentsAndShortTermInvestments) ?? money(row.cashAndCashEquivalents),
+          shares: shares != null && shares > 0 ? shares : null,
+          equity: money(row.stockholdersEquity) ?? money(row.commonStockEquity),
+          interestExpense: money(row.interestExpense),
+          pretaxIncome: money(row.pretaxIncome),
+          taxProvision: money(row.taxProvision),
+        };
+        return [year.revenue, year.netIncome, year.freeCashFlow, year.equity].some((value) => value != null) ? year : null;
+      }).filter((year): year is ValuationYear => year != null)
+        .sort((a, b) => a.date.getTime() - b.date.getTime());
+      if (years.length === 0) throw new Error(`No annual statements available for ${yahooSymbol}`);
+      return { yahooSymbol, currency, years };
     } catch (error) { lastError = error; }
   }
   throw lastError instanceof Error ? lastError : new Error(`Yahoo Finance statements unavailable for ${stock.symbol}`);
@@ -575,13 +669,7 @@ export async function getHistoricalQualityData(stock: Pick<IStock, 'symbol' | 'e
     let lastError: unknown;
     for (const yahooSymbol of yahooCandidates(stock)) {
       try {
-        const raw = await yahooFinance.fundamentalsTimeSeries(yahooSymbol, {
-          period1: new Date(new Date().getFullYear() - 11, 0, 1),
-          period2: new Date(),
-          type: 'annual',
-          module: 'all',
-          merge: true,
-        }) as unknown as Array<Record<string, unknown>>;
+        const raw = await loadStatementRows(yahooSymbol, new Date(new Date().getFullYear() - 11, 0, 1), new Date()) as Array<Record<string, unknown>>;
         const years = raw.map((row): HistoricalQualityYear | null => {
           const date = row.date instanceof Date ? row.date : new Date(String(row.date));
           const totalRevenue = numberOrNull((row.totalRevenue ?? row.operatingRevenue) as number | undefined);
@@ -644,7 +732,7 @@ async function loadAdvancedFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'
 }
 
 // Beta from 1 year of daily closes against the NIFTY 50 index. Price charts do not need a crumb.
-async function computeBetaVsNifty(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+export async function computeBetaVsNifty(stock: Pick<IStock, 'symbol' | 'exchange'>) {
   try {
     const period1 = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
     const period2 = new Date();

@@ -5,23 +5,30 @@
 const YAHOO_HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 const YAHOO_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 const REQUEST_TIMEOUT_MS = 10_000;
+const CRUMB_TTL_MS = 50 * 60 * 1000;
+const CRUMB_BLOCK_MS = 10 * 60 * 1000;
+const RETRY_DELAYS_MS = [250, 700];
+const crumbRateLimitError = () => new Error('Failed to get crumb, status 429, statusText: Too Many Requests');
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchYahooJson(path: string): Promise<unknown> {
   let lastError: unknown;
-  for (const host of YAHOO_HOSTS) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const host = YAHOO_HOSTS[attempt % YAHOO_HOSTS.length]!;
     try {
       const response = await fetch(`${host}${path}`, {
         headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: 'application/json' },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      if (!response.ok) {
-        lastError = new Error(`Yahoo Finance request failed with status ${response.status}`);
-        continue;
-      }
-      return await response.json();
+      if (response.ok) return await response.json();
+      lastError = new Error(`Yahoo Finance request failed with status ${response.status}`);
+      if (response.status !== 429 && response.status < 500) break;
+      await response.arrayBuffer().catch(() => undefined);
     } catch (error) {
       lastError = error;
     }
+    if (attempt < 2) await sleep(RETRY_DELAYS_MS[attempt]! + Math.floor(Math.random() * 150));
   }
   throw lastError instanceof Error ? lastError : new Error('Yahoo Finance request failed');
 }
@@ -100,6 +107,180 @@ export async function fetchYahooChartRaw(
     adjclose: finiteOrNull(adjusted[index]),
   }));
   return { meta: result.meta, quotes };
+}
+
+const FUNDAMENTAL_FIELDS = [
+  'TotalRevenue', 'OperatingRevenue', 'NetIncome', 'NetIncomeCommonStockholders',
+  'StockholdersEquity', 'CommonStockEquity', 'OrdinarySharesNumber', 'ShareIssued',
+  'TotalDebt', 'CashCashEquivalentsAndShortTermInvestments', 'CashAndCashEquivalents',
+  'EBIT', 'OperatingIncome', 'DepreciationAndAmortization', 'ReconciledDepreciation',
+  'NormalizedEBITDA', 'CashDividendsPaid', 'CommonStockDividendPaid', 'DividendPerShare',
+  'CurrentAssets', 'CurrentLiabilities', 'OperatingCashFlow', 'CapitalExpenditure',
+  'FreeCashFlow', 'InvestedCapital', 'InterestExpense', 'PretaxIncome', 'TaxProvision',
+];
+
+// Plain fetch to Yahoo's fundamentals timeseries endpoint. It needs no crumb.
+// Returns one row per fiscal period, with the same field names as yahoo-finance2.
+export async function fetchYahooFundamentalsRaw(
+  yahooSymbol: string,
+  options: { period1: Date; period2: Date; type?: 'annual' | 'quarterly' | 'trailing' },
+): Promise<Array<Record<string, unknown>>> {
+  const periodType = options.type || 'annual';
+  const params = new URLSearchParams({
+    symbol: yahooSymbol,
+    type: FUNDAMENTAL_FIELDS.map((field) => `${periodType}${field}`).join(','),
+    period1: String(Math.floor(options.period1.getTime() / 1000)),
+    period2: String(Math.floor(options.period2.getTime() / 1000)),
+  });
+  const body = await fetchYahooJson(`/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(yahooSymbol)}?${params}`) as {
+    timeseries?: { result?: Array<Record<string, unknown>>; error?: { description?: string } };
+  };
+  const merged = new Map<number, Record<string, unknown>>();
+  for (const result of body.timeseries?.result || []) {
+    const timestamps = result.timestamp;
+    if (!Array.isArray(timestamps) || timestamps.length === 0) continue;
+    const dataKey = Object.keys(result).find((key) => key !== 'meta' && key !== 'timestamp' && Array.isArray(result[key]));
+    if (!dataKey) continue;
+    const values = result[dataKey] as Array<Record<string, unknown> | null>;
+    const short = dataKey.replace(/quarterly|annual|trailing/, '');
+    const field = short === short.toUpperCase() ? short : short[0]!.toLowerCase() + short.slice(1);
+    timestamps.forEach((rawTimestamp, index) => {
+      const value = values[index];
+      const reported = (value?.reportedValue as { raw?: unknown } | undefined)?.raw;
+      if (typeof reported !== 'number' || !Number.isFinite(reported)) return;
+      const seconds = Number(rawTimestamp);
+      if (!Number.isFinite(seconds)) return;
+      const timestampMs = seconds < 1e12 ? seconds * 1000 : seconds;
+      const row = merged.get(timestampMs) || { date: new Date(timestampMs) };
+      row[field] = reported;
+      if (typeof value?.currencyCode === 'string') row.currencyCode = value.currencyCode;
+      merged.set(timestampMs, row);
+    });
+  }
+  const rows = [...merged.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  if (rows.length === 0) {
+    throw new Error(`Yahoo Finance raw fundamentals returned no data for ${yahooSymbol}: ${body.timeseries?.error?.description || 'empty response'}`);
+  }
+  return rows;
+}
+
+// Raw REST quoteSummary path, ported from the old Indian-Stock-Market-API repo.
+// It gets a cookie from fc.yahoo.com and a crumb from /v1/test/getcrumb, then
+// calls /v10/finance/quoteSummary. yahoo-finance2 does the same thing; this is
+// a second route in case the library call fails.
+interface CrumbSession { crumb: string; cookie: string; expiresAt: number }
+let crumbSession: CrumbSession = { crumb: '', cookie: '', expiresAt: 0 };
+let crumbBlockedUntil = 0;
+
+const collectCookies = (response: Response) => {
+  const setCookies = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie') || ''];
+  return setCookies.map((item) => item.split(';')[0]?.trim()).filter(Boolean).join('; ');
+};
+
+async function getCrumbSession(forceRefresh = false): Promise<CrumbSession> {
+  if (!forceRefresh && crumbSession.crumb && Date.now() < crumbSession.expiresAt) return crumbSession;
+  if (Date.now() < crumbBlockedUntil) throw crumbRateLimitError();
+  let cookie = '';
+  for (const url of ['https://fc.yahoo.com', 'https://finance.yahoo.com/']) {
+    try {
+      const cookieResponse = await fetch(url, {
+        headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: '*/*' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      cookie = collectCookies(cookieResponse);
+      await cookieResponse.arrayBuffer().catch(() => undefined);
+      if (cookie) break;
+    } catch { /* try the next cookie source */ }
+  }
+  if (!cookie) throw new Error('Yahoo Finance did not return a cookie');
+  let lastError: unknown = new Error('Yahoo Finance did not return a crumb');
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const crumbResponse = await fetch(`${host}/v1/test/getcrumb`, {
+        headers: { 'User-Agent': YAHOO_USER_AGENT, Cookie: cookie },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (crumbResponse.status === 429) {
+        crumbBlockedUntil = Date.now() + CRUMB_BLOCK_MS;
+        throw crumbRateLimitError();
+      }
+      if (!crumbResponse.ok) {
+        lastError = new Error(`Yahoo Finance request failed with status ${crumbResponse.status}`);
+        continue;
+      }
+      const crumb = (await crumbResponse.text()).trim();
+      if (!crumb || crumb.length > 32 || crumb.includes('<')) {
+        lastError = new Error('Yahoo Finance returned an empty crumb');
+        continue;
+      }
+      crumbSession = { crumb, cookie, expiresAt: Date.now() + CRUMB_TTL_MS };
+      return crumbSession;
+    } catch (error) {
+      lastError = error;
+      if (Date.now() < crumbBlockedUntil) break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Yahoo Finance did not return a crumb');
+}
+
+async function fetchYahooAuthed(urlForCrumb: (crumb: string) => string): Promise<Response> {
+  let session = await getCrumbSession();
+  let response = await fetch(urlForCrumb(session.crumb), {
+    headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: 'application/json', Cookie: session.cookie },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (response.status === 401) {
+    session = await getCrumbSession(true);
+    response = await fetch(urlForCrumb(session.crumb), {
+      headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: 'application/json', Cookie: session.cookie },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  }
+  if (response.status === 429) {
+    crumbBlockedUntil = Date.now() + CRUMB_BLOCK_MS;
+    throw crumbRateLimitError();
+  }
+  if (!response.ok) throw new Error(`Yahoo Finance quote summary failed with status ${response.status}`);
+  return response;
+}
+
+// Yahoo JSON wraps numbers as { raw, fmt }. Convert them to plain values.
+function unwrapYahooJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unwrapYahooJson);
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if ('raw' in record && (typeof record.raw === 'number' || typeof record.raw === 'string')) return record.raw;
+    const output: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(record)) output[key] = unwrapYahooJson(entry);
+    return output;
+  }
+  return value;
+}
+
+export async function fetchYahooQuoteSummaryRaw(yahooSymbol: string, modules: string[]): Promise<Record<string, unknown>> {
+  const response = await fetchYahooAuthed((crumb) =>
+    `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(yahooSymbol)}?modules=${encodeURIComponent(modules.join(','))}&crumb=${encodeURIComponent(crumb)}`);
+  const body = await response.json() as {
+    quoteSummary?: { result?: Array<Record<string, unknown>>; error?: { description?: string } };
+  };
+  const result = body.quoteSummary?.result?.[0];
+  if (!result) {
+    throw new Error(`Yahoo Finance quote summary returned no data for ${yahooSymbol}: ${body.quoteSummary?.error?.description || 'empty response'}`);
+  }
+  const normalized = unwrapYahooJson(result) as Record<string, any>;
+  const price = normalized.price as Record<string, unknown> | undefined;
+  if (price && typeof price.regularMarketTime === 'number') price.regularMarketTime = new Date(price.regularMarketTime * 1000);
+  const ownershipList = (normalized.institutionOwnership as { ownershipList?: Array<Record<string, unknown>> } | undefined)?.ownershipList;
+  if (Array.isArray(ownershipList)) {
+    for (const holder of ownershipList) {
+      if (typeof holder.reportDate === 'number') holder.reportDate = new Date(holder.reportDate * 1000);
+      else if (typeof holder.reportDate === 'string' && !Number.isNaN(Date.parse(holder.reportDate))) holder.reportDate = new Date(holder.reportDate);
+    }
+  }
+  return normalized;
 }
 
 export interface RawYahooNewsItem {

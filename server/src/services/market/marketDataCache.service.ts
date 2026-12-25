@@ -7,6 +7,7 @@ export const MARKET_DATA_TTL = {
   FUNDAMENTALS: 24 * 60 * 60 * 1000,
   FINANCIAL_HISTORY: 24 * 60 * 60 * 1000,
   ADVANCED: 24 * 60 * 60 * 1000,
+  VALUATION: 24 * 60 * 60 * 1000,
 } satisfies Record<MarketDataCacheKind, number>;
 
 export type CacheStatus = 'HIT' | 'REFRESHED' | 'STALE_FALLBACK';
