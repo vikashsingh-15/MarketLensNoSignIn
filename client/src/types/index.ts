@@ -24,7 +24,7 @@ export interface StockMarketData {
   fiftyTwoWeekLow: number | null; fiftyTwoWeekHigh: number | null; rangePositionPercent: number | null;
   dayHigh: number | null; dayLow: number | null; dayRangePositionPercent: number | null;
   volume: number | null; averageVolume: number | null;
-  trailingPE: number | null; forwardPE: number | null; marketCap: number | null;
+  trailingPE: number | null; forwardPE: number | null; forwardPEBasis?: string | null; marketCap: number | null;
   analystTarget: { mean: number | null; median: number | null; low: number | null; high: number | null; analystCount: number | null; upsidePercent: number | null };
   yahooRecommendation: { key: string | null; mean: number | null; trend: YahooRecommendationTrend | null };
   quality: { returnOnEquity: number | null; debtToEquityRatio: number | null; freeCashFlow: number | null; operatingMargin: number | null; pegRatio: number | null };

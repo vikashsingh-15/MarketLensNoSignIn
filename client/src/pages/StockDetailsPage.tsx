@@ -47,6 +47,7 @@ export function StockDetailsPage() {
   const [valuation, setValuation] = useState<StockValuation | null>(null);
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
+  const [fairValueOpen, setFairValueOpen] = useState(false);
   const [aaaBondYield, setAaaBondYield] = useState('8');
   const [marginOfSafety, setMarginOfSafety] = useState('25');
   const [strategyScreens, setStrategyScreens] = useState<StrategyScreenResult[]>([]);
@@ -172,7 +173,7 @@ export function StockDetailsPage() {
         <div className="market-metrics-grid">
           <article className="market-metric primary"><small>Current Price</small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{hasNumber(marketData.change) ? `${marketData.change >= 0 ? '+' : ''}${marketData.change.toFixed(2)} (${percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)})` : dash}</span></article>
           <article className="market-metric"><small>Trailing P/E</small><strong>{ratio(marketData.trailingPE)}</strong><p>Price versus reported earnings</p></article>
-          <article className="market-metric"><small>Forward P/E</small><strong>{ratio(marketData.forwardPE)}</strong><p>Price versus forecast earnings</p></article>
+          <article className="market-metric"><small>Forward P/E</small><strong>{ratio(marketData.forwardPE)}</strong><p>{marketData.forwardPEBasis || 'Price versus forecast earnings'}</p></article>
           <article className="market-metric"><small>Market Cap</small><strong>{marketCurrency(marketData.marketCap, marketData.currency, true)}</strong><p>Company size and liquidity context</p></article>
           <article className="market-metric target"><small>Consensus Target</small><strong>{marketCurrency(marketData.analystTarget.mean, marketData.currency)}</strong><span className={(marketData.analystTarget.upsidePercent || 0) >= 0 ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.analystTarget.upsidePercent)} upside/downside</span><p>{marketData.analystTarget.analystCount ?? 0} Yahoo analyst opinions</p></article>
           <article className="market-metric range"><small>52-Week Range</small><div className="range-track"><span style={{ left: `${rangePosition}%` }}/></div><div className="range-labels"><em>{marketCurrency(marketData.fiftyTwoWeekLow, marketData.currency)}</em><strong>{rangePosition.toFixed(0)}%</strong><em>{marketCurrency(marketData.fiftyTwoWeekHigh, marketData.currency)}</em></div><p>{rangePosition < 35 ? 'Trading nearer its 52-week low' : rangePosition > 65 ? 'Trading nearer its 52-week high' : 'Trading near the middle of its yearly range'}</p></article>
@@ -194,31 +195,46 @@ export function StockDetailsPage() {
     </>}
 
     <section className="panel fair-value-panel">
-      <div className="panel-heading"><div><h2>Fair Value Estimates</h2><p>Four standard formulas using the annual statements and current price, shown as a range</p></div><button className="secondary-button" onClick={loadValuation} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button></div>
-      <div className="fair-value-controls">
-        <label>AAA bond yield (%)<input type="number" min="4" max="20" step="0.1" value={aaaBondYield} onChange={(event) => setAaaBondYield(event.target.value)}/></label>
-        <label>Margin of safety (%)<input type="number" min="0" max="60" step="1" value={marginOfSafety} onChange={(event) => setMarginOfSafety(event.target.value)}/></label>
-        <button className="secondary-button" onClick={() => void loadValuation()} disabled={valuationLoading}>Apply assumptions</button>
-        <p>AAA bond yield changes the Graham growth formula. Margin of safety changes the buy-below price. Values use the cached statements, so they do not call Yahoo again.</p>
+      <div className="panel-heading fair-value-heading">
+        <button type="button" className="panel-toggle" onClick={() => setFairValueOpen((value) => !value)} aria-expanded={fairValueOpen}>
+          <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Four standard formulas using annual statements and the current price · click to {fairValueOpen ? 'close' : 'open'}</p></span>
+          <span className="panel-toggle-icon">{fairValueOpen ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
+        </button>
+        <div className="fair-value-heading-actions">
+          {valuation && !valuation.unavailable && valuation.summary.fairValueMedian != null && <span className="fair-value-peek">Median {marketCurrency(valuation.summary.fairValueMedian)}</span>}
+          <button className="secondary-button" onClick={() => { setFairValueOpen(true); void loadValuation(); }} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button>
+        </div>
       </div>
-      {valuationError && <div className="inline-error">{valuationError}</div>}
-      {valuationLoading && !valuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
-      {valuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
-      {valuation && !valuation.unavailable && <>
-        <div className="quality-grid">
-          <QualityCard label="Fair Value Range" value={valuation.summary.fairValueLow != null && valuation.summary.fairValueHigh != null ? `${marketCurrency(valuation.summary.fairValueLow)} – ${marketCurrency(valuation.summary.fairValueHigh)}` : dash} description={`Lowest to highest of ${valuation.summary.methodCount} available method(s).`}/>
-          <QualityCard label="Fair Value (Median)" value={marketCurrency(valuation.summary.fairValueMedian)} description={valuation.summary.upsidePercent != null ? `${valuation.summary.upsidePercent >= 0 ? '+' : ''}${valuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(valuation.currentPrice)}` : 'Median of the available methods.'}/>
-          <QualityCard label={`Buy Below (${Math.round(valuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)`} value={marketCurrency(valuation.summary.buyBelowPrice)} description="Median fair value minus the margin of safety."/>
+      {fairValueOpen && <>
+        <div className="fair-value-controls">
+          <label>AAA bond yield (%)<input type="number" min="4" max="20" step="0.1" value={aaaBondYield} onChange={(event) => setAaaBondYield(event.target.value)}/></label>
+          <label>Margin of safety (%)<input type="number" min="0" max="60" step="1" value={marginOfSafety} onChange={(event) => setMarginOfSafety(event.target.value)}/></label>
+          <button className="secondary-button" onClick={() => void loadValuation()} disabled={valuationLoading}>Apply assumptions</button>
+          <p>AAA bond yield changes the Graham growth formula. Margin of safety changes the buy-below price. Values use the cached statements, so they do not call Yahoo again.</p>
         </div>
-        <div className="quality-grid advanced-grid">
-          {valuation.methods.map((method) => <QualityCard key={method.key} label={method.name} value={marketCurrency(method.fairValue)} description={method.note ?? method.description}/>)}
-        </div>
-        <details className="fair-value-details">
-          <summary>Show formula assumptions and method guidance</summary>
-          {valuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
-          {valuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
-          {valuation.notes.map((note) => <p key={note}>{note}</p>)}
-        </details>
+        {valuationError && <div className="inline-error">{valuationError}</div>}
+        {valuationLoading && !valuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
+        {valuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
+        {valuation && !valuation.unavailable && <>
+          <div className="fair-value-summary">
+            <article className="fair-value-card fair-value-card-range"><small>Fair Value Range</small><strong>{valuation.summary.fairValueLow != null && valuation.summary.fairValueHigh != null ? `${marketCurrency(valuation.summary.fairValueLow)} – ${marketCurrency(valuation.summary.fairValueHigh)}` : dash}</strong><p>Lowest to highest of {valuation.summary.methodCount} available method(s).</p></article>
+            <article className="fair-value-card fair-value-card-median"><small>Fair Value (Median)</small><strong>{marketCurrency(valuation.summary.fairValueMedian)}</strong><p>{valuation.summary.upsidePercent != null ? `${valuation.summary.upsidePercent >= 0 ? '+' : ''}${valuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(valuation.currentPrice)}` : 'Median of the available methods.'}</p></article>
+            <article className="fair-value-card fair-value-card-buy"><small>Buy Below ({Math.round(valuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(valuation.summary.buyBelowPrice)}</strong><p>Median fair value minus the margin of safety.</p></article>
+          </div>
+          <div className="fair-value-methods">
+            {valuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}`}>
+              <header><h3>{method.name}</h3>{method.fairValue == null && <span>Not available</span>}</header>
+              <strong>{marketCurrency(method.fairValue)}</strong>
+              <p>{method.note ?? method.description}</p>
+            </article>)}
+          </div>
+          <details className="fair-value-details">
+            <summary>Show formula assumptions and method guidance</summary>
+            {valuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
+            {valuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
+            {valuation.notes.map((note) => <p key={note}>{note}</p>)}
+          </details>
+        </>}
       </>}
     </section>
 
@@ -247,14 +263,14 @@ export function StockDetailsPage() {
         <div className="panel-heading"><div><h2>Advanced &amp; Situational Metrics</h2><p>Fetched only when requested to keep normal stock loading light</p></div>{(!advanced || advanced.unavailable) && <button className="secondary-button" onClick={loadAdvanced} disabled={advancedLoading}><RefreshCw size={15} className={advancedLoading ? 'spin' : ''}/>{advancedLoading ? 'Loading…' : 'Load advanced metrics'}</button>}</div>
       {advancedError && <div className="inline-error">{advancedError}</div>}
       {advanced?.unavailable && <div className="advanced-placeholder"><p>Yahoo Finance did not return advanced metrics for {symbol}. Its cookie check is blocked right now. Try again later.</p></div>}
-      {advanced?.fallback && <div className="advanced-placeholder"><p>Yahoo&apos;s cookie check is blocked right now. EV/EBITDA, dividend yield, payout ratio, and beta are calculated from annual statements and 1-year prices. Institutional ownership and insider activity need Yahoo cookies, so they stay blank.</p></div>}
+      {advanced?.fallback && <div className="advanced-placeholder"><p>Yahoo&apos;s cookie check is blocked right now. EV/EBITDA, dividend yield, payout ratio, and beta are calculated from annual statements and 1-year prices. Institutional ownership uses Screener.in shareholding data, and insider activity uses NSE insider trade filings. A metric stays blank only when both sources fail.</p></div>}
       {advanced && !advanced.unavailable && <div className="quality-grid advanced-grid">
         <QualityCard label="EV / EBITDA" value={ratio(advanced.enterpriseToEbitda)} description="Debt-aware valuation for cross-company comparisons."/>
         <QualityCard label="Beta" value={ratio(advanced.beta, '')} description={advanced.betaBasis ? `Calculated from ${advanced.betaBasis}.` : 'Sensitivity to broad market movements.'}/>
-        <QualityCard label="Institutional Ownership" value={decimalPercent(advanced.institutionalOwnership)} description={advanced.fallback ? 'Needs Yahoo cookies; blocked right now.' : `${advanced.institutionCount ?? 0} reported institutional holders.`}/>
+        <QualityCard label="Institutional Ownership" value={decimalPercent(advanced.institutionalOwnership)} description={advanced.institutionalOwnership != null ? (advanced.fallback ? 'FII and DII holding from Screener shareholding pattern.' : `${advanced.institutionCount ?? 0} reported institutional holders.`) : advanced.fallback ? 'Yahoo and Screener shareholding data are not available right now.' : 'No institutional ownership data is available.'}/>
         <QualityCard label="Dividend Yield" value={decimalPercent(advanced.dividendYield)} description="Income return relative to the current share price."/>
         <QualityCard label="Payout Ratio" value={decimalPercent(advanced.payoutRatio)} description="Share of earnings distributed as dividends."/>
-        <QualityCard label={`Insider Activity${advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}`} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? `${advanced.insiderActivity.buyCount} reported buys and ${advanced.insiderActivity.sellCount} reported sells; interpret scheduled sales with care.` : advanced.fallback ? 'Needs Yahoo cookies; blocked right now.' : 'No insider activity data is available.'}/>
+        <QualityCard label={`Insider Activity${advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}`} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? (advanced.fallback ? 'Buy and sell shares reported to NSE in the last 12 months.' : `${advanced.insiderActivity.buyCount} reported buys and ${advanced.insiderActivity.sellCount} reported sells; interpret scheduled sales with care.`) : advanced.fallback ? 'Yahoo and NSE insider filings are not available right now.' : 'No insider activity data is available.'}/>
       </div>}
       {!advanced && !advancedLoading && !advancedError && <div className="advanced-placeholder"><Gauge size={24}/><p>EV/EBITDA, beta, ownership, insider activity, dividend yield, and payout ratio are not fetched until you ask.</p></div>}
     </section>

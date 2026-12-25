@@ -4,6 +4,7 @@ import type { IStock } from '../../models/Stock.js';
 import { MARKET_DATA_TTL, databaseFirstMarketData } from './marketDataCache.service.js';
 import { textExplicitlyMentionsStock } from '../stock/normalization.service.js';
 import { fetchYahooChartRaw, fetchYahooFundamentalsRaw, fetchYahooQuoteSummaryRaw, searchYahooNewsRaw } from './yahooRaw.service.js';
+import { fetchNseInsiderActivity, fetchScreenerInstitutionalOwnership } from './indianMarketFallback.service.js';
 
 const QUOTE_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const FUNDAMENTAL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -611,6 +612,19 @@ export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange
     ? fundamentals.dividendPerShare / price
     : fundamentals.screening.dividendYield;
   const growth = fundamentals.screening.earningsGrowth;
+  // Forward P/E from Yahoo when available. When the crumb is blocked, estimate it
+  // from trailing EPS and the latest annual earnings growth (capped at 20%).
+  const trailingEps = fundamentals.screening.trailingEps;
+  const forwardGrowth = growth != null && growth > 0 ? Math.min(growth, 0.2) : null;
+  const estimatedForwardPE = price != null && trailingEps != null && trailingEps > 0 && forwardGrowth != null
+    ? price / (trailingEps * (1 + forwardGrowth))
+    : null;
+  const forwardPE = fundamentals.forwardPE ?? estimatedForwardPE;
+  const forwardPEBasis = fundamentals.forwardPE != null
+    ? 'Yahoo analyst estimate'
+    : estimatedForwardPE != null && forwardGrowth != null
+      ? `Estimated from ${(forwardGrowth * 100).toFixed(1)}% annual earnings growth`
+      : null;
   const pegRatio = fundamentals.quality.pegRatio ?? (trailingPE != null && trailingPE > 0 && growth != null && growth > 0 ? trailingPE / (growth * 100) : null);
   const target = fundamentals.analystTarget.mean;
   const targetUpsidePercent = price && target != null ? (target - price) / price * 100 : null;
@@ -619,7 +633,8 @@ export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange
     trailingPE,
     marketCap,
     currency: quote.currency || fundamentals.currency,
-    forwardPE: fundamentals.forwardPE,
+    forwardPE,
+    forwardPEBasis,
     analystTarget: { ...fundamentals.analystTarget, upsidePercent: targetUpsidePercent },
     yahooRecommendation: fundamentals.yahooRecommendation,
     quality: { ...fundamentals.quality, pegRatio },
@@ -780,10 +795,12 @@ export async function computeBetaVsNifty(stock: Pick<IStock, 'symbol' | 'exchang
 
 // Build advanced metrics from annual statements and 1-year prices when the crumb is blocked.
 async function loadAdvancedFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) {
-  const [core, statement, beta] = await Promise.all([
+  const [core, statement, beta, institutionalOwnership, insiderActivity] = await Promise.all([
     getCoreMarketData(stock),
     loadAnnualStatement(stock).catch(() => null),
     computeBetaVsNifty(stock),
+    fetchScreenerInstitutionalOwnership(stock).catch(() => null),
+    fetchNseInsiderActivity(stock).catch(() => null),
   ]);
   const price = core.currentPrice;
   const current = statement?.current;
@@ -804,7 +821,15 @@ async function loadAdvancedFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) 
   const dividendPerShare = money(current?.dividendPerShare) ?? (positiveShares != null && dividendsPaid != null ? Math.abs(dividendsPaid) / positiveShares : null);
   const dividendYield = price != null && price > 0 && dividendPerShare != null ? dividendPerShare / price : core.screening?.dividendYield ?? null;
   const payoutRatio = trailingEps != null && trailingEps > 0 && dividendPerShare != null ? dividendPerShare / trailingEps : null;
-  const hasFallbackData = enterpriseToEbitda != null || dividendYield != null || payoutRatio != null || beta != null;
+  const hasFallbackData = enterpriseToEbitda != null || dividendYield != null || payoutRatio != null || beta != null || institutionalOwnership != null || insiderActivity != null;
+  const unavailableMetrics = [
+    enterpriseToEbitda == null ? 'enterpriseToEbitda' : null,
+    beta == null ? 'beta' : null,
+    institutionalOwnership == null ? 'institutionalOwnership' : null,
+    dividendYield == null ? 'dividendYield' : null,
+    payoutRatio == null ? 'payoutRatio' : null,
+    insiderActivity == null ? 'insiderActivity' : null,
+  ].filter((item): item is string => item != null);
   return {
     source: 'Yahoo Finance' as const,
     yahooSymbol: core.yahooSymbol || statement?.yahooSymbol || null,
@@ -812,14 +837,14 @@ async function loadAdvancedFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) 
     unavailable: !hasFallbackData,
     fallback: hasFallbackData,
     betaBasis: beta != null ? '1-year daily prices vs NIFTY 50' : null,
-    unavailableMetrics: ['institutionalOwnership', 'insiderActivity'],
+    unavailableMetrics,
     enterpriseToEbitda,
     beta,
-    institutionalOwnership: null as number | null,
+    institutionalOwnership: institutionalOwnership ?? null,
     institutionCount: null as number | null,
     dividendYield,
     payoutRatio,
-    insiderActivity: null,
+    insiderActivity,
   };
 }
 
