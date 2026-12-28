@@ -308,6 +308,22 @@ function emptyFundamentals() {
       dividendYield: null as number | null, institutionalOwnership: null as number | null, institutionPositionChange: null as number | null,
       institutionReportDate: null as string | null, institutionHolderCount: 0,
     },
+    extended: emptyExtendedFundamentals(),
+  };
+}
+
+// Extra Yahoo fundamentals shown on the stock page. Money values are in the
+// trading currency; ratios and growth values are decimals.
+function emptyExtendedFundamentals() {
+  return {
+    open: null as number | null, fiftyDayAverage: null as number | null, twoHundredDayAverage: null as number | null,
+    priceToSales: null as number | null, enterpriseValue: null as number | null, enterpriseToRevenue: null as number | null,
+    forwardEps: null as number | null, oneYearChange: null as number | null,
+    returnOnAssets: null as number | null, grossMargin: null as number | null, ebitdaMargin: null as number | null, profitMargin: null as number | null,
+    totalRevenue: null as number | null, ebitda: null as number | null, grossProfit: null as number | null,
+    totalCash: null as number | null, totalDebt: null as number | null,
+    currentRatio: null as number | null, quickRatio: null as number | null,
+    revenueGrowth: null as number | null, earningsGrowth: null as number | null,
   };
 }
 
@@ -376,6 +392,30 @@ async function loadFundamentalsFromSummary(stock: Pick<IStock, 'symbol' | 'excha
         institutionPositionChange: previousInstitutionPositions > 0 ? (currentInstitutionPositions - previousInstitutionPositions) / previousInstitutionPositions : null,
         institutionReportDate: ownership[0]?.reportDate?.toISOString() || null,
         institutionHolderCount: ownership.length,
+      },
+      extended: {
+        open: numberOrNull(summary?.open),
+        fiftyDayAverage: numberOrNull(summary?.fiftyDayAverage),
+        twoHundredDayAverage: numberOrNull(summary?.twoHundredDayAverage),
+        priceToSales: numberOrNull(summary?.priceToSalesTrailing12Months),
+        // Yahoo returns enterprise value in the trading currency, not financialCurrency.
+        enterpriseValue: numberOrNull(statistics?.enterpriseValue),
+        enterpriseToRevenue: numberOrNull(statistics?.enterpriseToRevenue),
+        forwardEps: numberOrNull(statistics?.forwardEps),
+        oneYearChange: numberOrNull(statistics?.['52WeekChange']),
+        returnOnAssets: numberOrNull(financial?.returnOnAssets),
+        grossMargin: numberOrNull(financial?.grossMargins),
+        ebitdaMargin: numberOrNull(financial?.ebitdaMargins),
+        profitMargin: numberOrNull(financial?.profitMargins),
+        totalRevenue: money(financial?.totalRevenue),
+        ebitda: money(financial?.ebitda),
+        grossProfit: money(financial?.grossProfits),
+        totalCash: money(financial?.totalCash),
+        totalDebt: money(financial?.totalDebt),
+        currentRatio: numberOrNull(financial?.currentRatio),
+        quickRatio: numberOrNull(financial?.quickRatio),
+        revenueGrowth: numberOrNull(financial?.revenueGrowth),
+        earningsGrowth: numberOrNull(financial?.earningsGrowth),
       },
       unavailable: false,
     };
@@ -549,6 +589,15 @@ async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchang
   const revenueGrowth = previousRevenue != null && previousRevenue > 0 && revenue != null ? revenue / previousRevenue - 1 : null;
   const dividendsPaid = money(current.cashDividendsPaid) ?? money(current.commonStockDividendPaid);
   const dividendPerShare = money(current.dividendPerShare) ?? (positiveShares != null && dividendsPaid != null ? Math.abs(dividendsPaid) / positiveShares : null);
+  const totalCash = money(current.cashCashEquivalentsAndShortTermInvestments) ?? money(current.cashAndCashEquivalents);
+  const grossProfit = money(current.grossProfit);
+  const depreciation = money(current.depreciationAndAmortization);
+  const ebitda = money(current.normalizedEBITDA) ?? (operatingIncome != null && depreciation != null ? operatingIncome + depreciation : null);
+  const totalAssets = money(current.totalAssets);
+  const inventory = money(current.inventory);
+  const quickRatio = currentAssets != null && currentLiabilities != null && currentLiabilities > 0
+    ? (currentAssets - (inventory ?? 0)) / currentLiabilities
+    : null;
   return {
     source: 'Yahoo Finance' as const,
     yahooSymbol,
@@ -581,6 +630,16 @@ async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchang
       institutionPositionChange: null as number | null,
       institutionReportDate: null as string | null,
       institutionHolderCount: 0,
+    },
+    extended: {
+      open: null as number | null, fiftyDayAverage: null as number | null, twoHundredDayAverage: null as number | null,
+      priceToSales: null as number | null, enterpriseValue: null as number | null, enterpriseToRevenue: null as number | null,
+      forwardEps: null as number | null, oneYearChange: null as number | null,
+      returnOnAssets: totalAssets != null && totalAssets > 0 && netIncome != null ? netIncome / totalAssets : null,
+      grossMargin: revenue != null && revenue > 0 && grossProfit != null ? grossProfit / revenue : null,
+      ebitdaMargin: revenue != null && revenue > 0 && ebitda != null ? ebitda / revenue : null,
+      profitMargin, totalRevenue: revenue, ebitda, grossProfit, totalCash, totalDebt,
+      currentRatio, quickRatio, revenueGrowth, earningsGrowth,
     },
   };
 }
@@ -637,6 +696,15 @@ export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange
   const pegRatio = fundamentals.quality.pegRatio ?? (trailingPE != null && trailingPE > 0 && growth != null && growth > 0 ? trailingPE / (growth * 100) : null);
   const target = fundamentals.analystTarget.mean;
   const targetUpsidePercent = price && target != null ? (target - price) / price * 100 : null;
+  // Yahoo's priceToSales and enterpriseToRevenue can mix trading and statement
+  // currencies. Compute both from the converted totals when possible.
+  const totalRevenue = fundamentals.extended.totalRevenue;
+  const extendedPriceToSales = marketCap != null && totalRevenue != null && totalRevenue > 0
+    ? marketCap / totalRevenue
+    : fundamentals.extended.priceToSales;
+  const extendedEnterpriseToRevenue = fundamentals.extended.enterpriseValue != null && totalRevenue != null && totalRevenue > 0
+    ? fundamentals.extended.enterpriseValue / totalRevenue
+    : fundamentals.extended.enterpriseToRevenue;
   return {
     ...quote,
     trailingPE,
@@ -648,6 +716,7 @@ export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange
     yahooRecommendation: fundamentals.yahooRecommendation,
     quality: { ...fundamentals.quality, pegRatio },
     screening: { ...fundamentals.screening, priceToBook, dividendYield },
+    extended: { ...fundamentals.extended, priceToSales: extendedPriceToSales, enterpriseToRevenue: extendedEnterpriseToRevenue },
     degraded: Boolean(fundamentals.unavailable) || price == null,
     quoteFallback: Boolean(quote.quoteFallback),
     fundamentalsAvailable: !fundamentals.unavailable,

@@ -1,4 +1,4 @@
-import { Activity, BrainCircuit, ChevronDown, ChevronUp, Gauge, RefreshCw, ShieldCheck, Target, Users, WalletCards } from 'lucide-react';
+import { Activity, BrainCircuit, ChevronDown, ChevronUp, Gauge, RefreshCw, ShieldCheck, Target, TriangleAlert, Users, WalletCards } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
@@ -37,6 +37,26 @@ const quantMetricGlossaryIds: Partial<Record<string, MetricGlossaryId>> = { rsi1
 
 function QualityCard({ label, value, description }: { label: ReactNode; value: ReactNode; description: string }) {
   return <article className="quality-card"><small>{label}</small><strong>{value}</strong><p>{description}</p></article>;
+}
+
+const na = 'N/A';
+const currencyOrNa = (value: number | null | undefined, currency = 'INR', compact = false) => hasNumber(value) ? marketCurrency(value, currency, compact) : na;
+const percentOrNa = (value: number | null | undefined) => hasNumber(value) ? decimalPercent(value) : na;
+const ratioOrNa = (value: number | null | undefined) => hasNumber(value) ? ratio(value) : na;
+const signedPercentOrNa = (value: number | null | undefined) => hasNumber(value) ? `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1)}%` : na;
+
+// Flag a new value when it is outside a plausible range, so a wrong Yahoo
+// figure is shown with a warning instead of silently.
+function flagFor(value: number | null | undefined, kind: 'price' | 'ratio' | 'money' | 'percent'): string | null {
+  if (!hasNumber(value)) return null;
+  if (kind === 'price') return value <= 0 ? 'Zero or negative price. Check the source.' : null;
+  if (kind === 'ratio') return value < 0 ? 'Negative ratio. Check the source.' : null;
+  if (kind === 'money') return value < 0 ? 'Negative amount. Check the source.' : null;
+  return Math.abs(value) > 3 ? 'Unusually large value. Check the source.' : null;
+}
+
+function DataCard({ label, value, description, flag }: { label: ReactNode; value: ReactNode; description?: string; flag?: string | null }) {
+  return <article className="quality-card"><small>{label}</small><strong>{value}</strong>{flag ? <p className="metric-flag"><TriangleAlert size={11}/>{flag}</p> : description ? <p>{description}</p> : null}</article>;
 }
 
 export function StockDetailsPage() {
@@ -166,6 +186,10 @@ export function StockDetailsPage() {
   const rangePosition = marketData?.rangePositionPercent == null ? 0 : Math.max(0, Math.min(100, marketData.rangePositionPercent));
   const dayRangePosition = marketData?.dayRangePositionPercent == null ? 0 : Math.max(0, Math.min(100, marketData.dayRangePositionPercent));
   const trend = marketData?.yahooRecommendation.trend;
+  const ext = marketData?.extended;
+  const screening = marketData?.screening;
+  const analystScore = marketData?.yahooRecommendation.mean;
+  const analystScoreFlag = hasNumber(analystScore) && (analystScore < 1 || analystScore > 5) ? 'Outside the 1 to 5 scale. Check the source.' : null;
 
   return <>
     <div className="stock-hero"><div><div className="stock-title"><span className="ticker-circle large">{data.stock.symbol.slice(0, 2)}</span><div><h1>{data.stock.symbol}</h1><p>{data.stock.companyName} · {data.stock.exchange}</p></div></div></div>{marketData && <div className="hero-market-price"><small><MetricTip metric="currentPrice">Market price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)}</span></div>}</div>
@@ -185,7 +209,22 @@ export function StockDetailsPage() {
           <article className="market-metric range"><small><MetricTip metric="range52Week">52-Week Range</MetricTip></small><div className="range-track"><span style={{ left: `${rangePosition}%` }}/></div><div className="range-labels"><em>{marketCurrency(marketData.fiftyTwoWeekLow, marketData.currency)}</em><strong>{rangePosition.toFixed(0)}%</strong><em>{marketCurrency(marketData.fiftyTwoWeekHigh, marketData.currency)}</em></div><p>{rangePosition < 35 ? 'Trading nearer its 52-week low' : rangePosition > 65 ? 'Trading nearer its 52-week high' : 'Trading near the middle of its yearly range'}</p></article>
           <article className="market-metric day-range"><small><MetricTip metric="dayRange">Day Range</MetricTip> &amp; <MetricTip metric="volume">Volume</MetricTip></small><div className="range-track"><span style={{ left: `${dayRangePosition}%` }}/></div><div className="range-labels"><em>{marketCurrency(marketData.dayLow, marketData.currency)}</em><strong>{dayRangePosition.toFixed(0)}%</strong><em>{marketCurrency(marketData.dayHigh, marketData.currency)}</em></div><p>Volume {compactNumber(marketData.volume)} shares · Avg {compactNumber(marketData.averageVolume)}</p></article>
         </div>
-        <div className="yahoo-trend"><div><small><MetricTip metric="analystOpinion">Yahoo Analyst Opinion</MetricTip></small><strong>{marketData.yahooRecommendation.key?.replaceAll('_', ' ') || 'Not available'}</strong><p>A separate opinion from MarketLens broker consensus</p></div>{trend ? <div className="trend-tally"><span className="strong-buy"><b>{trend.strongBuy}</b>Strong Buy</span><span className="buy"><b>{trend.buy}</b>Buy</span><span className="hold"><b>{trend.hold}</b>Hold</span><span className="sell"><b>{trend.sell}</b>Sell</span><span className="strong-sell"><b>{trend.strongSell}</b>Strong Sell</span></div> : <span className="metric-unavailable">No analyst trend available</span>}</div>
+        <div className="metric-subheading"><h3>More Price &amp; Valuation Data</h3><p>Extra fields from the same Yahoo Finance quote and fundamentals call</p></div>
+        <div className="quality-grid extended-grid">
+          <DataCard label={<MetricTip metric="previousClose">Previous Close</MetricTip>} value={currencyOrNa(marketData.previousClose, marketData.currency)} flag={flagFor(marketData.previousClose, 'price')} description="Close of the previous trading day."/>
+          <DataCard label={<MetricTip metric="openPrice">Open Price</MetricTip>} value={currencyOrNa(ext?.open, marketData.currency)} flag={flagFor(ext?.open, 'price')} description="First traded price of the session."/>
+          <DataCard label={<MetricTip metric="fiftyDayAverage">50-Day Average</MetricTip>} value={currencyOrNa(ext?.fiftyDayAverage, marketData.currency)} flag={flagFor(ext?.fiftyDayAverage, 'price')} description="Average close over 50 trading days."/>
+          <DataCard label={<MetricTip metric="twoHundredDayAverage">200-Day Average</MetricTip>} value={currencyOrNa(ext?.twoHundredDayAverage, marketData.currency)} flag={flagFor(ext?.twoHundredDayAverage, 'price')} description="Average close over 200 trading days."/>
+          <DataCard label={<MetricTip metric="oneYearChange">1-Year Change</MetricTip>} value={signedPercentOrNa(ext?.oneYearChange)} flag={flagFor(ext?.oneYearChange, 'percent')} description="Price change over the past year."/>
+          <DataCard label={<MetricTip metric="trailingEps">EPS (TTM)</MetricTip>} value={currencyOrNa(screening?.trailingEps, marketData.currency)} description="Earnings per share, last 12 months."/>
+          <DataCard label={<MetricTip metric="forwardEps">Forward EPS</MetricTip>} value={currencyOrNa(ext?.forwardEps, marketData.currency)} description="Expected earnings per share, next year."/>
+          <DataCard label={<MetricTip metric="bookValuePerShare">Book Value per Share</MetricTip>} value={currencyOrNa(screening?.bookValuePerShare, marketData.currency)} description="Accounting value of one share."/>
+          <DataCard label={<MetricTip metric="priceToSales">Price / Sales</MetricTip>} value={ratioOrNa(ext?.priceToSales)} flag={flagFor(ext?.priceToSales, 'ratio')} description="Market cap divided by yearly revenue."/>
+          <DataCard label={<MetricTip metric="priceToBook">Price / Book</MetricTip>} value={ratioOrNa(screening?.priceToBook)} flag={flagFor(screening?.priceToBook, 'ratio')} description="Price compared with accounting value."/>
+          <DataCard label={<MetricTip metric="enterpriseValue">Enterprise Value</MetricTip>} value={currencyOrNa(ext?.enterpriseValue, marketData.currency, true)} flag={flagFor(ext?.enterpriseValue, 'money')} description="Market cap plus debt minus cash."/>
+          <DataCard label={<MetricTip metric="evToRevenue">EV / Revenue</MetricTip>} value={ratioOrNa(ext?.enterpriseToRevenue)} flag={flagFor(ext?.enterpriseToRevenue, 'ratio')} description="Enterprise value divided by revenue."/>
+        </div>
+        <div className="yahoo-trend"><div><small><MetricTip metric="analystOpinion">Yahoo Analyst Opinion</MetricTip></small><strong>{marketData.yahooRecommendation.key?.replaceAll('_', ' ') || 'Not available'}</strong><p>A separate opinion from MarketLens broker consensus</p><p><MetricTip metric="analystScore">Analyst score</MetricTip> {hasNumber(analystScore) ? `${analystScore.toFixed(2)} / 5` : na}{analystScoreFlag ? <span className="metric-flag"><TriangleAlert size={11}/>{analystScoreFlag}</span> : null}</p><p><MetricTip metric="targetRange">Target range</MetricTip> {currencyOrNa(marketData.analystTarget.low, marketData.currency)} – {currencyOrNa(marketData.analystTarget.high, marketData.currency)} · Median {currencyOrNa(marketData.analystTarget.median, marketData.currency)}</p></div>{trend ? <div className="trend-tally"><span className="strong-buy"><b>{trend.strongBuy}</b>Strong Buy</span><span className="buy"><b>{trend.buy}</b>Buy</span><span className="hold"><b>{trend.hold}</b>Hold</span><span className="sell"><b>{trend.sell}</b>Sell</span><span className="strong-sell"><b>{trend.strongSell}</b>Strong Sell</span></div> : <span className="metric-unavailable">No analyst trend available</span>}</div>
       </section>
 
       <section className="panel quality-panel">
@@ -196,6 +235,23 @@ export function StockDetailsPage() {
           <QualityCard label={<MetricTip metric="freeCashFlow">Free Cash Flow</MetricTip>} value={marketCurrency(marketData.quality.freeCashFlow, marketData.currency, true)} description="Cash remaining after capital expenditure."/>
           <QualityCard label={<MetricTip metric="operatingMargin">Operating Margin</MetricTip>} value={decimalPercent(marketData.quality.operatingMargin)} description="Pricing power and operating cost discipline."/>
           <QualityCard label={<MetricTip metric="pegRatio">PEG Ratio</MetricTip>} value={ratio(marketData.quality.pegRatio, '')} description="P/E adjusted for expected earnings growth."/>
+        </div>
+        <div className="metric-subheading"><h3>More Fundamentals</h3><p>Profitability, balance sheet and growth fields from the same Yahoo Finance call</p></div>
+        <div className="quality-grid extended-grid">
+          <DataCard label={<MetricTip metric="profitMargin">Profit Margin</MetricTip>} value={percentOrNa(ext?.profitMargin ?? screening?.profitMargin)} flag={flagFor(ext?.profitMargin ?? screening?.profitMargin, 'percent')} description="Net profit as a share of revenue."/>
+          <DataCard label={<MetricTip metric="grossMargin">Gross Margin</MetricTip>} value={percentOrNa(ext?.grossMargin)} flag={flagFor(ext?.grossMargin, 'percent')} description="Gross profit as a share of revenue."/>
+          <DataCard label={<MetricTip metric="ebitdaMargin">EBITDA Margin</MetricTip>} value={percentOrNa(ext?.ebitdaMargin)} flag={flagFor(ext?.ebitdaMargin, 'percent')} description="EBITDA as a share of revenue."/>
+          <DataCard label={<MetricTip metric="returnOnAssets">Return on Assets</MetricTip>} value={percentOrNa(ext?.returnOnAssets)} flag={flagFor(ext?.returnOnAssets, 'percent')} description="Profit earned on total assets."/>
+          <DataCard label={<MetricTip metric="revenueGrowth">Revenue Growth</MetricTip>} value={percentOrNa(ext?.revenueGrowth ?? screening?.revenueGrowth)} flag={flagFor(ext?.revenueGrowth ?? screening?.revenueGrowth, 'percent')} description="Revenue change versus last year."/>
+          <DataCard label={<MetricTip metric="earningsGrowth">Earnings Growth</MetricTip>} value={percentOrNa(ext?.earningsGrowth ?? screening?.earningsGrowth)} flag={flagFor(ext?.earningsGrowth ?? screening?.earningsGrowth, 'percent')} description="Profit change versus last year."/>
+          <DataCard label={<MetricTip metric="currentRatio">Current Ratio</MetricTip>} value={ratioOrNa(ext?.currentRatio ?? screening?.currentRatio)} flag={flagFor(ext?.currentRatio ?? screening?.currentRatio, 'ratio')} description="Short-term assets versus short-term dues."/>
+          <DataCard label={<MetricTip metric="quickRatio">Quick Ratio</MetricTip>} value={ratioOrNa(ext?.quickRatio)} flag={flagFor(ext?.quickRatio, 'ratio')} description="Current ratio without inventory."/>
+          <DataCard label={<MetricTip metric="totalRevenue">Total Revenue</MetricTip>} value={currencyOrNa(ext?.totalRevenue, marketData.currency, true)} flag={flagFor(ext?.totalRevenue, 'money')} description="Sales in the last 12 months."/>
+          <DataCard label={<MetricTip metric="grossProfit">Gross Profit</MetricTip>} value={currencyOrNa(ext?.grossProfit, marketData.currency, true)} flag={flagFor(ext?.grossProfit, 'money')} description="Revenue minus direct cost of sales."/>
+          <DataCard label={<MetricTip metric="ebitda">EBITDA</MetricTip>} value={currencyOrNa(ext?.ebitda, marketData.currency, true)} description="Operating profit before interest, tax and depreciation."/>
+          <DataCard label={<MetricTip metric="totalCash">Total Cash</MetricTip>} value={currencyOrNa(ext?.totalCash, marketData.currency, true)} flag={flagFor(ext?.totalCash, 'money')} description="Cash and short-term investments."/>
+          <DataCard label={<MetricTip metric="totalDebt">Total Debt</MetricTip>} value={currencyOrNa(ext?.totalDebt ?? screening?.totalDebt, marketData.currency, true)} flag={flagFor(ext?.totalDebt ?? screening?.totalDebt, 'money')} description="All short-term and long-term borrowings."/>
+          <DataCard label={<MetricTip metric="operatingCashFlow">Operating Cash Flow</MetricTip>} value={currencyOrNa(screening?.operatingCashFlow, marketData.currency, true)} flag={flagFor(screening?.operatingCashFlow, 'money')} description="Cash from normal business operations."/>
         </div>
       </section>
     </>}
@@ -276,7 +332,7 @@ export function StockDetailsPage() {
         <QualityCard label={<MetricTip metric="institutionalOwnership">Institutional Ownership</MetricTip>} value={decimalPercent(advanced.institutionalOwnership)} description={advanced.institutionalOwnership != null ? (advanced.fallback ? 'FII and DII holding from Screener shareholding pattern.' : `${advanced.institutionCount ?? 0} reported institutional holders.`) : advanced.fallback ? 'Yahoo and Screener shareholding data are not available right now.' : 'No institutional ownership data is available.'}/>
         <QualityCard label={<MetricTip metric="dividendYield">Dividend Yield</MetricTip>} value={decimalPercent(advanced.dividendYield)} description="Income return relative to the current share price."/>
         <QualityCard label={<MetricTip metric="payoutRatio">Payout Ratio</MetricTip>} value={decimalPercent(advanced.payoutRatio)} description="Share of earnings distributed as dividends."/>
-        <QualityCard label={<MetricTip metric="insiderActivity">Insider Activity{advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}</MetricTip>} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? (advanced.fallback ? 'Buy and sell shares reported to NSE in the last 12 months.' : `${advanced.insiderActivity.buyCount} reported buys and ${advanced.insiderActivity.sellCount} reported sells; interpret scheduled sales with care.`) : advanced.fallback ? 'Yahoo and NSE insider filings are not available right now.' : 'No insider activity data is available.'}/>
+        <QualityCard label={<MetricTip metric="insiderActivity">Insider Activity{advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}</MetricTip>} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? (advanced.fallback ? 'Buy and sell shares reported to NSE in the last 12 months.' : `${advanced.insiderActivity.buyCount} buys (${compactNumber(advanced.insiderActivity.buyShares)} shares) and ${advanced.insiderActivity.sellCount} sells (${advanced.insiderActivity.sellShares != null ? compactNumber(advanced.insiderActivity.sellShares) : na} shares)${advanced.insiderActivity.netPercentInsiderShares != null ? `; net ${(advanced.insiderActivity.netPercentInsiderShares * 100).toFixed(1)}% of insider shares` : ''}; interpret scheduled sales with care.`) : advanced.fallback ? 'Yahoo and NSE insider filings are not available right now.' : 'No insider activity data is available.'}/>
       </div>}
       {!advanced && !advancedLoading && !advancedError && <div className="advanced-placeholder"><Gauge size={24}/><p>EV/EBITDA, beta, ownership, insider activity, dividend yield, and payout ratio are not fetched until you ask.</p></div>}
     </section>

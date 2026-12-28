@@ -117,6 +117,7 @@ const FUNDAMENTAL_FIELDS = [
   'NormalizedEBITDA', 'CashDividendsPaid', 'CommonStockDividendPaid', 'DividendPerShare',
   'CurrentAssets', 'CurrentLiabilities', 'OperatingCashFlow', 'CapitalExpenditure',
   'FreeCashFlow', 'InvestedCapital', 'InterestExpense', 'PretaxIncome', 'TaxProvision',
+  'TotalAssets', 'GrossProfit', 'Inventory',
 ];
 
 // Plain fetch to Yahoo's fundamentals timeseries endpoint. It needs no crumb.

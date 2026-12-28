@@ -28,6 +28,22 @@ export interface StockMarketData {
   analystTarget: { mean: number | null; median: number | null; low: number | null; high: number | null; analystCount: number | null; upsidePercent: number | null };
   yahooRecommendation: { key: string | null; mean: number | null; trend: YahooRecommendationTrend | null };
   quality: { returnOnEquity: number | null; debtToEquityRatio: number | null; freeCashFlow: number | null; operatingMargin: number | null; pegRatio: number | null };
+  screening: {
+    priceToBook: number | null; trailingEps: number | null; bookValuePerShare: number | null; currentRatio: number | null;
+    earningsGrowth: number | null; revenueGrowth: number | null; totalDebt: number | null; profitMargin: number | null;
+    operatingCashFlow: number | null; dividendYield: number | null; institutionalOwnership: number | null;
+    institutionPositionChange: number | null; institutionReportDate: string | null; institutionHolderCount: number;
+  };
+  extended: {
+    open: number | null; fiftyDayAverage: number | null; twoHundredDayAverage: number | null;
+    priceToSales: number | null; enterpriseValue: number | null; enterpriseToRevenue: number | null;
+    forwardEps: number | null; oneYearChange: number | null; returnOnAssets: number | null;
+    grossMargin: number | null; ebitdaMargin: number | null; profitMargin: number | null;
+    totalRevenue: number | null; ebitda: number | null; grossProfit: number | null;
+    totalCash: number | null; totalDebt: number | null; currentRatio: number | null; quickRatio: number | null;
+    revenueGrowth: number | null; earningsGrowth: number | null;
+  };
+  degraded?: boolean; quoteFallback?: boolean; fundamentalsAvailable?: boolean; fundamentalsFallback?: boolean;
   cache: { quote: CacheMetadata; fundamentals: CacheMetadata };
 }
 export interface StockAdvancedMarketData {

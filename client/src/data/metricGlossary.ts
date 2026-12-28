@@ -64,6 +64,37 @@ export const METRIC_GLOSSARY = {
   adaptiveMlProbability: "The model's estimated chance of a gain of 5% or more within 20 days. It is learned from past data.",
   balancedAccuracy: "The average of accuracy on each of the two outcomes. About 50% is no better than guessing.",
 
+  // Additional Yahoo Finance fundamentals
+  openPrice: "The first traded price of the current session. Compare it with the previous close to see the opening gap.",
+  fiftyDayAverage: "The average closing price over the last 50 trading days. A price above it suggests a short-term upward trend.",
+  twoHundredDayAverage: "The average closing price over about the last 200 trading days. Investors often use it to judge the long-term trend.",
+  oneYearChange: "The change in share price over the past year, including dividends.",
+  priceToSales: "Market capitalisation divided by the last 12 months of revenue. It helps value loss-making companies, but it ignores debt and profit margins.",
+  enterpriseValue: "Market capitalisation plus total debt minus cash. It is the total value a buyer would pay for the business.",
+  evToRevenue: "Enterprise value divided by revenue. It is like price-to-sales, but it includes debt and cash.",
+  trailingEps: "Profit for the last 12 months divided by the number of shares. It is the earnings behind the trailing P/E.",
+  forwardEps: "Expected earnings per share for the next year, based on analyst estimates. Estimates can be wrong.",
+  bookValuePerShare: "Shareholders' equity divided by the number of shares. It is the accounting value of one share.",
+  profitMargin: "Net profit as a percentage of revenue. A 10% margin means ₹10 of profit per ₹100 of sales.",
+  grossMargin: "Gross profit as a percentage of revenue, after the direct cost of goods. A high margin can show pricing power.",
+  ebitdaMargin: "EBITDA as a percentage of revenue. It shows operating profit before interest, tax and depreciation.",
+  returnOnAssets: "Net profit divided by total assets. It shows how well the company uses its assets to earn profit.",
+  currentRatio: "Current assets divided by current liabilities. Above 1 means short-term assets cover short-term dues.",
+  quickRatio: "Like the current ratio but without inventory. Above 1 means the company can pay short-term dues without selling stock.",
+  totalDebt: "All borrowings, short-term and long-term. Compare it with cash and with yearly cash flow.",
+  totalCash: "Cash and short-term investments on the balance sheet. It can cover debt, dividends or expansion.",
+  totalRevenue: "Total sales in the last 12 months, before any costs are taken out.",
+  grossProfit: "Revenue minus the direct cost of the goods or services sold.",
+  ebitda: "Earnings before interest, tax, depreciation and amortisation. It shows profit from core operations.",
+  revenueGrowth: "The change in revenue compared with the same period last year.",
+  earningsGrowth: "The change in profit compared with the same period last year.",
+  targetRange: "The lowest and highest price targets from analysts, with the median. A wide range shows disagreement.",
+  analystScore: "Yahoo's average analyst rating from 1 (Strong Buy) to 5 (Strong Sell). Lower values are more positive.",
+
+  previousClose: "The closing price of the previous trading day. Today's change is measured from this price.",
+  priceToBook: "Share price divided by book value per share. A value below 1 means the shares trade below their accounting value.",
+  operatingCashFlow: "Cash produced by normal business operations in the last 12 months, before spending on assets. It can differ from profit because of timing and non-cash items.",
+
   // News
   sentimentScore: "Rates headlines from -1 (very negative) through 0 (neutral) to +1 (very positive). It can miss context, so read the article.",
 } as const;
