@@ -14,7 +14,12 @@ export type CacheStatus = 'HIT' | 'REFRESHED' | 'STALE_FALLBACK';
 export type CacheMetadata = { status: CacheStatus; fetchedAt: string; expiresAt: string; stale: boolean };
 
 const refreshes = new Map<string, Promise<Record<string, unknown>>>();
-const cacheKey = (stock: Pick<IStock, 'symbol' | 'exchange'>, kind: MarketDataCacheKind) => `${stock.exchange}:${stock.symbol}:${kind}`.toUpperCase();
+// Bump a kind version when stored values change meaning, so old cached data is not reused.
+const CACHE_VERSION: Partial<Record<MarketDataCacheKind, number>> = { FUNDAMENTALS: 2, ADVANCED: 2 };
+const cacheKey = (stock: Pick<IStock, 'symbol' | 'exchange'>, kind: MarketDataCacheKind) => {
+  const version = CACHE_VERSION[kind];
+  return `${stock.exchange}:${stock.symbol}:${kind}${version ? `:V${version}` : ''}`.toUpperCase();
+};
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function withMetadata<T extends Record<string, unknown>>(data: T, status: CacheStatus, fetchedAt: Date, expiresAt: Date) {

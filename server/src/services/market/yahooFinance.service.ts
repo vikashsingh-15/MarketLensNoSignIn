@@ -318,6 +318,15 @@ async function loadFundamentalsFromSummary(stock: Pick<IStock, 'symbol' | 'excha
     const summary = result.summaryDetail;
     const statistics = result.defaultKeyStatistics;
     const financial = result.financialData;
+    // financialData values use financialCurrency, which can differ from the
+    // trading currency used by the quote (for example USD statements for INFY).
+    const tradingCurrency = (summary?.currency || 'INR').toUpperCase();
+    const financialCurrency = financial?.financialCurrency ? String(financial.financialCurrency).toUpperCase() : tradingCurrency;
+    const financialRate = financialCurrency === tradingCurrency ? 1 : await inrRateFor(financialCurrency);
+    const money = (value: number | null | undefined) => {
+      const parsed = typeof value === 'number' && Number.isFinite(value) ? value : null;
+      return parsed == null ? null : parsed * financialRate;
+    };
     const target = financial?.targetMeanPrice;
     const trend = result.recommendationTrend?.trend.find((item) => item.period === '0m') || result.recommendationTrend?.trend[0] || null;
     const ownership = result.institutionOwnership?.ownershipList || [];
@@ -330,7 +339,7 @@ async function loadFundamentalsFromSummary(stock: Pick<IStock, 'symbol' | 'excha
 
     return {
       source: 'Yahoo Finance' as const, yahooSymbol, updatedAt: new Date().toISOString(),
-      currency: summary?.currency || financial?.financialCurrency || 'INR',
+      currency: tradingCurrency,
       forwardPE: numberOrNull(summary?.forwardPE ?? statistics?.forwardPE),
       analystTarget: {
         mean: numberOrNull(target), median: numberOrNull(financial?.targetMedianPrice),
@@ -345,7 +354,7 @@ async function loadFundamentalsFromSummary(stock: Pick<IStock, 'symbol' | 'excha
       quality: {
         returnOnEquity: numberOrNull(financial?.returnOnEquity),
         debtToEquityRatio: financial?.debtToEquity != null ? financial.debtToEquity / 100 : null,
-        freeCashFlow: numberOrNull(financial?.freeCashflow),
+        freeCashFlow: money(financial?.freeCashflow),
         operatingMargin: numberOrNull(financial?.operatingMargins),
         pegRatio: numberOrNull(statistics?.pegRatio),
       },
@@ -359,9 +368,9 @@ async function loadFundamentalsFromSummary(stock: Pick<IStock, 'symbol' | 'excha
         currentRatio: numberOrNull(financial?.currentRatio),
         earningsGrowth: numberOrNull(financial?.earningsGrowth),
         revenueGrowth: numberOrNull(financial?.revenueGrowth),
-        totalDebt: numberOrNull(financial?.totalDebt),
+        totalDebt: money(financial?.totalDebt),
         profitMargin: numberOrNull(financial?.profitMargins),
-        operatingCashFlow: numberOrNull(financial?.operatingCashflow),
+        operatingCashFlow: money(financial?.operatingCashflow),
         dividendYield: numberOrNull(summary?.dividendYield),
         institutionalOwnership: numberOrNull(result.majorHoldersBreakdown?.institutionsPercentHeld),
         institutionPositionChange: previousInstitutionPositions > 0 ? (currentInstitutionPositions - previousInstitutionPositions) / previousInstitutionPositions : null,
@@ -711,9 +720,33 @@ export async function getHistoricalQualityData(stock: Pick<IStock, 'symbol' | 'e
   }, FUNDAMENTAL_MAX_STALE_MS);
 }
 
+// EV/EBITDA in INR from the annual statement. Yahoo's summary value can mix
+// the trading currency (INR) and the statement currency (USD).
+async function computeEvEbitdaFromStatements(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  try {
+    const [core, statement] = await Promise.all([getCoreMarketData(stock), loadAnnualStatement(stock)]);
+    const current = statement.current;
+    const shares = statementNumber(current.ordinarySharesNumber) ?? statementNumber(current.shareIssued);
+    const positiveShares = shares != null && shares > 0 ? shares : null;
+    const marketCap = core.marketCap ?? (core.currentPrice != null && positiveShares != null ? core.currentPrice * positiveShares : null);
+    const money = statement.money;
+    const totalDebt = money(current.totalDebt);
+    const cash = money(current.cashCashEquivalentsAndShortTermInvestments) ?? money(current.cashAndCashEquivalents);
+    const ebit = money(current.EBIT) ?? money(current.operatingIncome);
+    const depreciation = money(current.depreciationAndAmortization) ?? money(current.reconciledDepreciation);
+    const ebitda = money(current.normalizedEBITDA) ?? (ebit != null && depreciation != null ? ebit + depreciation : null);
+    const enterpriseValue = marketCap != null && totalDebt != null && cash != null ? marketCap + totalDebt - cash : null;
+    return enterpriseValue != null && ebitda != null && ebitda > 0 ? enterpriseValue / ebitda : null;
+  } catch { return null; }
+}
+
 async function loadAdvancedFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'>) {
-    const { yahooSymbol, result } = await quoteSummaryWithFallback(stock, [
-      'summaryDetail', 'defaultKeyStatistics', 'majorHoldersBreakdown', 'netSharePurchaseActivity',
+    const [{ yahooSymbol, result }, calculatedBeta, calculatedEnterpriseToEbitda] = await Promise.all([
+      quoteSummaryWithFallback(stock, [
+        'summaryDetail', 'defaultKeyStatistics', 'majorHoldersBreakdown', 'netSharePurchaseActivity',
+      ]),
+      computeBetaVsNifty(stock),
+      computeEvEbitdaFromStatements(stock),
     ]);
     const summary = result.summaryDetail;
     const statistics = result.defaultKeyStatistics;
@@ -723,8 +756,8 @@ async function loadAdvancedFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'
       source: 'Yahoo Finance' as const,
       yahooSymbol,
       updatedAt: new Date().toISOString(),
-      enterpriseToEbitda: numberOrNull(statistics?.enterpriseToEbitda),
-      beta: numberOrNull(summary?.beta ?? statistics?.beta),
+      enterpriseToEbitda: calculatedEnterpriseToEbitda ?? numberOrNull(statistics?.enterpriseToEbitda),
+      beta: calculatedBeta ?? numberOrNull(summary?.beta ?? statistics?.beta),
       institutionalOwnership: numberOrNull(holders?.institutionsPercentHeld ?? statistics?.heldPercentInstitutions),
       institutionCount: numberOrNull(holders?.institutionsCount),
       dividendYield: numberOrNull(summary?.dividendYield),
@@ -741,7 +774,7 @@ async function loadAdvancedFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'
       } : null,
       unavailable: false,
       fallback: false,
-      betaBasis: null as string | null,
+      betaBasis: calculatedBeta != null ? '1-year daily prices vs NIFTY 50' : null as string | null,
       unavailableMetrics: [] as string[],
     };
 }
