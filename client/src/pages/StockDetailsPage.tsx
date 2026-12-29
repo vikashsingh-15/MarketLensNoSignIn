@@ -59,6 +59,16 @@ function DataCard({ label, value, description, flag }: { label: ReactNode; value
   return <article className="quality-card"><small>{label}</small><strong>{value}</strong>{flag ? <p className="metric-flag"><TriangleAlert size={11}/>{flag}</p> : description ? <p>{description}</p> : null}</article>;
 }
 
+function PanelToggle({ title, subtitle, open, onToggle, aside }: { title: ReactNode; subtitle?: ReactNode; open: boolean; onToggle: () => void; aside?: ReactNode }) {
+  return <div className="panel-heading collapsible-heading">
+    <button type="button" className="panel-toggle" onClick={onToggle} aria-expanded={open}>
+      <span className="panel-toggle-text"><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</span>
+      <span className="panel-toggle-icon">{open ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
+    </button>
+    {aside}
+  </div>;
+}
+
 export function StockDetailsPage() {
   const { symbol = '' } = useParams();
   const [data, setData] = useState<{ stock: Stock; analytics: Analytics | null } | null>(null);
@@ -74,6 +84,8 @@ export function StockDetailsPage() {
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
   const [fairValueOpen, setFairValueOpen] = useState(false);
+  const [sections, setSections] = useState<Record<string, boolean>>({ market: true, quality: true, strategy: true, quant: true, advanced: true, rating: true, target: true, broker: true });
+  const toggleSection = (key: string) => setSections((current) => ({ ...current, [key]: !current[key] }));
   const [aaaBondYield, setAaaBondYield] = useState('8');
   const [marginOfSafety, setMarginOfSafety] = useState('25');
   const [strategyScreens, setStrategyScreens] = useState<StrategyScreenResult[]>([]);
@@ -199,7 +211,8 @@ export function StockDetailsPage() {
 
     {marketData && <>
       <section className="panel market-snapshot-panel">
-        <div className="panel-heading"><div><h2>Market &amp; Valuation</h2><p>{marketData.yahooSymbol} · {marketData.exchangeDelayMinutes ? `${marketData.exchangeDelayMinutes}-minute delayed quote` : 'latest available quote'}</p></div><span className={`data-provider${marketData.cache.quote.stale ? ' stale' : ''}`}>{marketData.cache.quote.stale ? 'Stale DB fallback' : 'DB-cached Yahoo Finance'}</span></div>
+        <PanelToggle title={<>Market &amp; Valuation</>} subtitle={<>{marketData.yahooSymbol} · {marketData.exchangeDelayMinutes ? `${marketData.exchangeDelayMinutes}-minute delayed quote` : 'latest available quote'}</>} open={!!sections.market} onToggle={() => toggleSection('market')} aside={<span className={`data-provider${marketData.cache.quote.stale ? ' stale' : ''}`}>{marketData.cache.quote.stale ? 'Stale DB fallback' : 'DB-cached Yahoo Finance'}</span>}/>
+        {sections.market && <>
         <div className="market-metrics-grid">
           <article className="market-metric primary"><small><MetricTip metric="currentPrice">Current Price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{hasNumber(marketData.change) ? `${marketData.change >= 0 ? '+' : ''}${marketData.change.toFixed(2)} (${percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)})` : dash}</span></article>
           <article className="market-metric"><small><MetricTip metric="trailingPE">Trailing P/E</MetricTip></small><strong>{ratio(marketData.trailingPE)}</strong><p>Price versus reported earnings</p></article>
@@ -225,10 +238,12 @@ export function StockDetailsPage() {
           <DataCard label={<MetricTip metric="evToRevenue">EV / Revenue</MetricTip>} value={ratioOrNa(ext?.enterpriseToRevenue)} flag={flagFor(ext?.enterpriseToRevenue, 'ratio')} description="Enterprise value divided by revenue."/>
         </div>
         <div className="yahoo-trend"><div><small><MetricTip metric="analystOpinion">Yahoo Analyst Opinion</MetricTip></small><strong>{marketData.yahooRecommendation.key?.replaceAll('_', ' ') || 'Not available'}</strong><p>A separate opinion from MarketLens broker consensus</p><p><MetricTip metric="analystScore">Analyst score</MetricTip> {hasNumber(analystScore) ? `${analystScore.toFixed(2)} / 5` : na}{analystScoreFlag ? <span className="metric-flag"><TriangleAlert size={11}/>{analystScoreFlag}</span> : null}</p><p><MetricTip metric="targetRange">Target range</MetricTip> {currencyOrNa(marketData.analystTarget.low, marketData.currency)} – {currencyOrNa(marketData.analystTarget.high, marketData.currency)} · Median {currencyOrNa(marketData.analystTarget.median, marketData.currency)}</p></div>{trend ? <div className="trend-tally"><span className="strong-buy"><b>{trend.strongBuy}</b>Strong Buy</span><span className="buy"><b>{trend.buy}</b>Buy</span><span className="hold"><b>{trend.hold}</b>Hold</span><span className="sell"><b>{trend.sell}</b>Sell</span><span className="strong-sell"><b>{trend.strongSell}</b>Strong Sell</span></div> : <span className="metric-unavailable">No analyst trend available</span>}</div>
+      </>}
       </section>
 
       <section className="panel quality-panel">
-        <div className="panel-heading"><div><h2>Business Quality Checks</h2><p>Fundamentals that can strengthen or weaken a recommendation</p></div><ShieldCheck size={19}/></div>
+        <PanelToggle title={<>Business Quality Checks</>} subtitle="Fundamentals that can strengthen or weaken a recommendation" open={!!sections.quality} onToggle={() => toggleSection('quality')} aside={<ShieldCheck size={19}/>}/>
+        {sections.quality && <>
         <div className="quality-grid">
           <QualityCard label={<MetricTip metric="returnOnEquity">Return on Equity</MetricTip>} value={decimalPercent(marketData.quality.returnOnEquity)} description="Efficiency turning shareholder capital into profit."/>
           <QualityCard label={<MetricTip metric="debtToEquity">Debt to Equity</MetricTip>} value={ratio(marketData.quality.debtToEquityRatio)} description="Leverage risk; lower is generally more resilient."/>
@@ -253,6 +268,7 @@ export function StockDetailsPage() {
           <DataCard label={<MetricTip metric="totalDebt">Total Debt</MetricTip>} value={currencyOrNa(ext?.totalDebt ?? screening?.totalDebt, marketData.currency, true)} flag={flagFor(ext?.totalDebt ?? screening?.totalDebt, 'money')} description="All short-term and long-term borrowings."/>
           <DataCard label={<MetricTip metric="operatingCashFlow">Operating Cash Flow</MetricTip>} value={currencyOrNa(screening?.operatingCashFlow, marketData.currency, true)} flag={flagFor(screening?.operatingCashFlow, 'money')} description="Cash from normal business operations."/>
         </div>
+        </>}
       </section>
     </>}
 
@@ -304,25 +320,30 @@ export function StockDetailsPage() {
     {newsSentiment ? <NewsSentimentFeed data={newsSentiment}/> : !newsError && <section className="panel"><div className="market-data-loading"><span className="spinner"/>Loading ticker news sentiment…</div></section>}
 
     <section className="panel stock-strategy-panel">
-      <div className="panel-heading"><div><h2>Strategy Screen Results</h2><p>Mechanical matches based on the latest Yahoo Finance scan</p></div><div className="stock-strategy-actions">{strategyLoading && <span><i className="spinner"/>Updating this stock…</span>}<Link to="/strategy-screens">Explore all screens</Link></div></div>
+      <PanelToggle title={<>Strategy Screen Results</>} subtitle="Mechanical matches based on the latest Yahoo Finance scan" open={!!sections.strategy} onToggle={() => toggleSection('strategy')} aside={<div className="stock-strategy-actions">{strategyLoading && <span><i className="spinner"/>Updating this stock…</span>}<Link to="/strategy-screens">Explore all screens</Link></div>}/>
+      {sections.strategy && <>
       {strategyError && <div className="inline-error">{strategyError}</div>}
       {strategyScreens.length > 0 && <div className="stock-strategy-grid">{strategyScreens.map((screen) => <article key={screen._id}><span className={`strategy-status ${screen.status.toLowerCase()}`}>{screen.status === 'PASS' ? 'Match' : screen.status === 'NEAR' ? 'Near match' : screen.status === 'FAIL' ? 'No match' : 'Insufficient data'}</span><strong><MetricTip metric={strategyGlossaryIds[screen.strategy]}>{strategyNames[screen.strategy]}</MetricTip></strong><small>{screen.score}/100 score · {screen.dataCompleteness}% <MetricTip metric="dataCoverage">data coverage</MetricTip></small></article>)}</div>}
       {strategyLoading && strategyScreens.length === 0 && <div className="market-data-loading"><span className="spinner"/>Running all six strategy screens for {symbol}…</div>}
       {!strategyLoading && !strategyError && strategyScreens.length === 0 && <div className="advanced-placeholder"><p>No strategy data was returned for this stock.</p></div>}
+      </>}
     </section>
 
     <section className="panel stock-quant-panel">
-      <div className="panel-heading"><div><h2>AI &amp; Quant Signals</h2><p>Five technical, fundamental, flow, and machine-learning engines</p></div><div className="stock-strategy-actions">{quantLoading && <span><i className="spinner"/>Calculating signals…</span>}<Link to="/ai-signals">Explore AI signals</Link></div></div>
+      <PanelToggle title={<>AI &amp; Quant Signals</>} subtitle="Five technical, fundamental, flow, and machine-learning engines" open={!!sections.quant} onToggle={() => toggleSection('quant')} aside={<div className="stock-strategy-actions">{quantLoading && <span><i className="spinner"/>Calculating signals…</span>}<Link to="/ai-signals">Explore AI signals</Link></div>}/>
+      {sections.quant && <>
       {quantError && <div className="inline-error">{quantError}</div>}
       {quantLoading && !quantResult && <div className="market-data-loading"><span className="spinner"/>Loading four years of daily data and calculating five engines…</div>}
       {quantResult && <>
         <div className="stock-meta-signal"><span><BrainCircuit size={22}/></span><div><small><MetricTip metric="aiConsensus">AI Consensus</MetricTip> · {quantResult.meta.regime === 'RANGING' ? <MetricTip metric="rangingRegime">{quantResult.meta.regime} regime</MetricTip> : `${quantResult.meta.regime} regime`}</small><strong className={`quant-${quantResult.meta.signal.toLowerCase()}`}>{quantSignalLabels[quantResult.meta.signal]}</strong><p><MetricTip metric="score">{quantResult.meta.score > 0 ? '+' : ''}{quantResult.meta.score.toFixed(2)} score</MetricTip> · <MetricTip metric="confidence">{quantResult.meta.confidence}% confidence</MetricTip> · {quantResult.candleCount} daily candles</p></div></div>
         <div className="stock-quant-grid">{quantResult.engines.map((engine) => <article key={engine.key}><span className={`quant-signal ${engine.signal.toLowerCase()}`}>{quantSignalLabels[engine.signal]}</span><strong><MetricTip metric={quantEngineGlossaryIds[engine.key]}>{engine.name}</MetricTip></strong><small><MetricTip metric="score">{engine.score > 0 ? '+' : ''}{engine.score.toFixed(2)} score</MetricTip> · <MetricTip metric="confidence">{engine.confidence}% confidence</MetricTip></small><div>{engine.metrics.slice(0, 2).map((item) => { const metric = quantMetricGlossaryIds[item.key]; return <p key={item.key}><span>{metric ? <MetricTip metric={metric}>{item.label}</MetricTip> : item.label}</span><b>{item.displayValue}</b></p>; })}</div></article>)}</div>
       </>}
+      </>}
     </section>
 
     <section className="panel advanced-panel">
-        <div className="panel-heading"><div><h2>Advanced &amp; Situational Metrics</h2><p>Fetched only when requested to keep normal stock loading light</p></div>{(!advanced || advanced.unavailable) && <button className="secondary-button" onClick={loadAdvanced} disabled={advancedLoading}><RefreshCw size={15} className={advancedLoading ? 'spin' : ''}/>{advancedLoading ? 'Loading…' : 'Load advanced metrics'}</button>}</div>
+        <PanelToggle title={<>Advanced &amp; Situational Metrics</>} subtitle="Fetched only when requested to keep normal stock loading light" open={!!sections.advanced} onToggle={() => toggleSection('advanced')} aside={(!advanced || advanced.unavailable) && <button className="secondary-button" onClick={loadAdvanced} disabled={advancedLoading}><RefreshCw size={15} className={advancedLoading ? 'spin' : ''}/>{advancedLoading ? 'Loading…' : 'Load advanced metrics'}</button>}/>
+      {sections.advanced && <>
       {advancedError && <div className="inline-error">{advancedError}</div>}
       {advanced?.unavailable && <div className="advanced-placeholder"><p>Yahoo Finance did not return advanced metrics for {symbol}. Its cookie check is blocked right now. Try again later.</p></div>}
       {advanced?.fallback && <div className="advanced-placeholder"><p>Yahoo&apos;s cookie check is blocked right now. EV/EBITDA, dividend yield, payout ratio, and beta are calculated from annual statements and 1-year prices. Institutional ownership uses Screener.in shareholding data, and insider activity uses NSE insider trade filings. A metric stays blank only when both sources fail.</p></div>}
@@ -335,13 +356,14 @@ export function StockDetailsPage() {
         <QualityCard label={<MetricTip metric="insiderActivity">Insider Activity{advanced.insiderActivity ? ` (${advanced.insiderActivity.period})` : ''}</MetricTip>} value={advanced.insiderActivity ? `${advanced.insiderActivity.netShares > 0 ? '+' : ''}${compactNumber(advanced.insiderActivity.netShares)} shares` : dash} description={advanced.insiderActivity ? (advanced.fallback ? 'Buy and sell shares reported to NSE in the last 12 months.' : `${advanced.insiderActivity.buyCount} buys (${compactNumber(advanced.insiderActivity.buyShares)} shares) and ${advanced.insiderActivity.sellCount} sells (${advanced.insiderActivity.sellShares != null ? compactNumber(advanced.insiderActivity.sellShares) : na} shares)${advanced.insiderActivity.netPercentInsiderShares != null ? `; net ${(advanced.insiderActivity.netPercentInsiderShares * 100).toFixed(1)}% of insider shares` : ''}; interpret scheduled sales with care.`) : advanced.fallback ? 'Yahoo and NSE insider filings are not available right now.' : 'No insider activity data is available.'}/>
       </div>}
       {!advanced && !advancedLoading && !advancedError && <div className="advanced-placeholder"><Gauge size={24}/><p>EV/EBITDA, beta, ownership, insider activity, dividend yield, and payout ratio are not fetched until you ask.</p></div>}
+      </>}
     </section>
 
     <div className="section-label"><Activity size={16}/><div><strong>MarketLens Recommendation Analysis</strong><small>The date range below applies to broker recommendations.</small></div></div>
     <DateRangeFilter value={dateRange} onChange={setDateRange}/>
     <div className="detail-stats"><div><small>Consensus</small>{a ? <RecommendationBadge value={a.consensus}/> : dash}</div><div><small>Unique Brokers</small><strong><Users size={18}/>{a?.uniqueBrokerCount || 0}</strong></div><div><small>BUY %</small><strong className="buy-text">{a?.buyPercentage || 0}%</strong></div><div><small>HOLD %</small><strong>{a?.holdPercentage || 0}%</strong></div><div><small>SELL %</small><strong className="sell-text">{a?.sellPercentage || 0}%</strong></div><div><small>Median Target</small><strong><Target size={18}/>{formatCurrency(a?.medianTarget)}</strong></div></div>
-    <div className="detail-grid"><section className="panel chart-panel"><div className="panel-heading"><div><h2>Rating Distribution</h2><p>{a?.totalRecommendations || 0} broker recommendations</p></div></div><div className="chart-row"><ResponsiveContainer width="55%" height={220}><PieChart><Pie data={chart} dataKey="value" nameKey="name" innerRadius={62} outerRadius={92} paddingAngle={3}>{chart.map((entry) => <Cell key={entry.name} fill={entry.color}/>)}</Pie><Tooltip/></PieChart></ResponsiveContainer><div className="chart-legend">{chart.map((item) => <div key={item.name}><span style={{ background: item.color }}/><strong>{item.name}</strong><em>{item.value}</em></div>)}</div></div></section><section className="panel target-panel"><div className="panel-heading"><div><h2>MarketLens Target Snapshot</h2><p>Based on published broker targets</p></div></div><div className="target-value"><small>Median price target</small><strong>{formatCurrency(a?.medianTarget)}</strong><p>Average: {formatCurrency(a?.averageTarget)}</p></div></section></div>
-    <section className="panel"><div className="panel-heading"><div><h2>Broker Recommendations</h2><p>{recommendations.length} calls from {a?.uniqueBrokerCount || 0} brokers across {publisherCount} publishers</p></div></div><RecommendationsTable recommendations={recommendationsExpanded ? recommendations : recommendations.slice(0, 5)} showPrevious/>{recommendations.length > 5 && <button type="button" className="expand-button" onClick={() => setRecommendationsExpanded((value) => !value)}>{recommendationsExpanded ? <><ChevronUp size={14}/>Show less</> : <><ChevronDown size={14}/>Show more ({recommendations.length - 5} more)</>}</button>}</section>
+    <div className="detail-grid"><section className="panel chart-panel"><PanelToggle title={<>Rating Distribution</>} subtitle={`${a?.totalRecommendations || 0} broker recommendations`} open={!!sections.rating} onToggle={() => toggleSection('rating')}/>{sections.rating && <div className="chart-row"><ResponsiveContainer width="55%" height={220}><PieChart><Pie data={chart} dataKey="value" nameKey="name" innerRadius={62} outerRadius={92} paddingAngle={3}>{chart.map((entry) => <Cell key={entry.name} fill={entry.color}/>)}</Pie><Tooltip/></PieChart></ResponsiveContainer><div className="chart-legend">{chart.map((item) => <div key={item.name}><span style={{ background: item.color }}/><strong>{item.name}</strong><em>{item.value}</em></div>)}</div></div>}</section><section className="panel target-panel"><PanelToggle title={<>MarketLens Target Snapshot</>} subtitle="Based on published broker targets" open={!!sections.target} onToggle={() => toggleSection('target')}/>{sections.target && <div className="target-value"><small>Median price target</small><strong>{formatCurrency(a?.medianTarget)}</strong><p>Average: {formatCurrency(a?.averageTarget)}</p></div>}</section></div>
+    <section className="panel"><PanelToggle title={<>Broker Recommendations</>} subtitle={`${recommendations.length} calls from ${a?.uniqueBrokerCount || 0} brokers across ${publisherCount} publishers`} open={!!sections.broker} onToggle={() => toggleSection('broker')}/>{sections.broker && <><RecommendationsTable recommendations={recommendationsExpanded ? recommendations : recommendations.slice(0, 5)} showPrevious/>{recommendations.length > 5 && <button type="button" className="expand-button" onClick={() => setRecommendationsExpanded((value) => !value)}>{recommendationsExpanded ? <><ChevronUp size={14}/>Show less</> : <><ChevronDown size={14}/>Show more ({recommendations.length - 5} more)</>}</button>}</>}</section>
     <div className="market-data-disclaimer"><WalletCards size={14}/>Yahoo Finance metrics are third-party data supplied through an unofficial API and may be delayed or unavailable. Verify material figures before investing.</div>
   </>;
 }

@@ -397,3 +397,11 @@ html[data-theme='dark'] .metric-subheading{background:#18241e;border-top-color:#
 html[data-theme='dark'] .metric-subheading h3{color:#eef5f1}
 html[data-theme='dark'] .metric-subheading p{color:#8fa29a}
 html[data-theme='dark'] .metric-flag{color:#e2b64c!important}
+
+/* Collapsible stock page panel headings */
+.collapsible-heading{align-items:center!important;gap:14px!important;flex-wrap:wrap}
+.collapsible-heading .panel-toggle{padding:2px 0}
+.collapsible-heading .panel-toggle-text h2{margin:0 0 4px}
+.collapsible-heading .panel-toggle:focus-visible{outline:2px solid #18a66b;outline-offset:3px;border-radius:6px}
+.collapsible-heading .stock-strategy-actions,.collapsible-heading .news-panel-actions{flex:none}
+@media(max-width:760px){.collapsible-heading{gap:10px!important}.collapsible-heading .panel-toggle{min-width:0;gap:10px}.collapsible-heading .panel-toggle-icon{width:28px;height:28px}}
