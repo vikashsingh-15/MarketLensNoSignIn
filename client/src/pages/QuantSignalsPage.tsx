@@ -1,4 +1,4 @@
-import { BrainCircuit, ChevronRight, Database, RefreshCw, ShieldAlert } from 'lucide-react';
+import { BrainCircuit, ChevronRight, Database, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Loading } from '../components/Loading';
@@ -54,7 +54,6 @@ export function QuantSignalsPage() {
 
   if (loading) return <Loading/>;
   return <>
-    <div className="page-heading"><div><p className="eyebrow">Systematic research laboratory</p><h1>AI &amp; Quant Signals</h1><p>Five independent engines plus a market-regime-aware consensus. Every output remains inspectable.</p></div><Link className="secondary-button" to="/strategy-screens"><RefreshCw size={15}/>Investor-style screens</Link></div>
     {error && <div className="sync-status error">{error}</div>}
     {overview && <div className="strategy-coverage"><Database size={18}/><div><strong>{overview.coverage.scannedStocks} of {overview.coverage.totalStocks} stocks calculated</strong><small>{overview.lastUpdated ? `Last updated ${new Date(overview.lastUpdated).toLocaleString('en-IN')}` : 'No signals calculated yet'} · Updated by the same automatic and on-demand scanner</small></div></div>}
     <div className="quant-engine-selector">{overview?.engines.map((engine) => <button key={engine.key} onClick={() => setSelected(engine.key)} className={selected === engine.key ? 'active' : ''}><span>{engine.key === 'META' ? <BrainCircuit size={18}/> : <strong>{overview.engines.findIndex((item) => item.key === engine.key)}</strong>}</span><div><b>{engine.name}</b><small>{engine.description}</small></div><em>{countFor(engine.key)} bullish</em></button>)}</div>

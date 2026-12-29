@@ -29,16 +29,16 @@ export function MarketMoodGauge({ mood, hotStocks, latestRecommendationDate, onR
         <span className={`sentiment-badge ${mood.label.toLowerCase()}`}>{mood.label}</span>
       </div>
       <div className="mood-breakdown">
-        <Link className="mood-breakdown-link" to="/recommendations?recommendation=BUY"><span>Bullish</span><strong>{mood.counts.BULLISH}</strong></Link>
-        <Link className="mood-breakdown-link" to="/recommendations?recommendation=HOLD"><span>Neutral</span><strong>{mood.counts.NEUTRAL}</strong></Link>
-        <Link className="mood-breakdown-link" to="/recommendations?recommendation=SELL"><span>Bearish</span><strong>{mood.counts.BEARISH}</strong></Link>
+        <Link className="mood-breakdown-link" to="/calls?tab=recommendations&recommendation=BUY"><span>Bullish</span><strong>{mood.counts.BULLISH}</strong></Link>
+        <Link className="mood-breakdown-link" to="/calls?tab=recommendations&recommendation=HOLD"><span>Neutral</span><strong>{mood.counts.NEUTRAL}</strong></Link>
+        <Link className="mood-breakdown-link" to="/calls?tab=recommendations&recommendation=SELL"><span>Bearish</span><strong>{mood.counts.BEARISH}</strong></Link>
         <p>Based on <strong>{mood.articleCount}</strong> distinct {mood.articleCount === 1 ? 'story' : 'stories'}{mood.rawArticleCount && mood.rawArticleCount !== mood.articleCount ? ` combined from ${mood.rawArticleCount} articles` : ''}. A score of 50 is neutral.</p>
       </div>
     </div>
     <div className="mood-hot-stocks">
       <div className="mood-hot-heading">
         <div><strong>Hot Stock Recommendations</strong><small>Ranked by recent broker calls · newer calls weigh more · Latest call {sourceDate(latestRecommendationDate)}</small></div>
-        <div className="panel-actions"><button type="button" className="panel-refresh-button" onClick={onRefreshHotStocks} disabled={refreshingHotStocks}><RefreshCw size={13} className={refreshingHotStocks ? 'spin' : ''}/>{refreshingHotStocks ? 'Updating…' : 'Refresh'}</button><Link to="/hot-stocks">View all →</Link></div>
+        <div className="panel-actions"><button type="button" className="panel-refresh-button" onClick={onRefreshHotStocks} disabled={refreshingHotStocks}><RefreshCw size={13} className={refreshingHotStocks ? 'spin' : ''}/>{refreshingHotStocks ? 'Updating…' : 'Refresh'}</button><Link to="/calls?tab=hot">View all →</Link></div>
       </div>
       {hotStocks.length ? <div className="mood-hot-list">
         {hotStocks.slice(0, 10).map((item, index) => <Link to={`/stocks/${item.stock.symbol}`} key={item.stock.symbol}>

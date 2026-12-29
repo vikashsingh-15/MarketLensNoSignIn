@@ -1,14 +1,12 @@
-import { BarChart3, Binoculars, BrainCircuit, CalendarDays, Flame, LayoutDashboard, Menu, Newspaper, ScanSearch, Search, X } from 'lucide-react';
+import { Binoculars, CalendarDays, Flame, LayoutDashboard, Menu, Newspaper, ScanSearch, Search, X } from 'lucide-react';
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { ThemeToggle } from '../components/ThemeToggle';
 
 const nav = [
-  ['/dashboard', 'Dashboard', LayoutDashboard], ['/news', 'News', Newspaper], ['/hot-stocks', 'Hot Stocks', Flame], ['/stocks', 'Stocks', Search],
-  ['/recommendations', 'Recommendations', BarChart3],
+  ['/dashboard', 'Dashboard', LayoutDashboard], ['/news', 'News', Newspaper], ['/calls', 'Hot Stocks & Recommendations', Flame], ['/stocks', 'Stocks', Search],
   ['/calendar', 'Calendar', CalendarDays],
-  ['/strategy-screens', 'Strategy Screens', ScanSearch],
-  ['/ai-signals', 'AI & Quant Signals', BrainCircuit],
+  ['/signals', 'Screens & Signals', ScanSearch],
 ] as const;
 export function AppLayout() {
   const [open, setOpen] = useState(false);

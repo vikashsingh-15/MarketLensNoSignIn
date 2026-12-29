@@ -138,13 +138,12 @@ export function DashboardPage() {
   if (!data) return <Loading/>;
   const latestCallDate = sourceDate(data.freshness.latestRecommendationDate);
   const recommendationListUrl = (recommendation?: 'BUY' | 'SELL', todayOnly = false) => {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ tab: 'recommendations' });
     const range = todayOnly ? { from: dateInputValue(new Date()), to: dateInputValue(new Date()) } : dateRange;
     if (range.from) params.set('from', range.from);
     if (range.to) params.set('to', range.to);
     if (recommendation) params.set('recommendation', recommendation);
-    const query = params.toString();
-    return `/recommendations${query ? `?${query}` : ''}`;
+    return `/calls?${params.toString()}`;
   };
   return <>
     <div className="page-heading"><div><p className="eyebrow">Market overview</p><h1>Dashboard</h1><p>Validated broker recommendations extracted from financial publishers.</p></div><button className="sync-button" onClick={() => void startRefresh('all')} disabled={refreshingSections.length > 0}><RefreshCw size={16} className={refreshingSections.length ? 'spin' : ''}/>{refreshingSections.length ? 'Refreshing selected sections…' : 'Refresh all sections'}</button></div>
@@ -160,7 +159,7 @@ export function DashboardPage() {
     </div>
     <div className="market-intelligence-grid"><MarketMoodGauge mood={data.marketMood} hotStocks={data.hotStocks.slice(0, 10)} latestRecommendationDate={data.freshness.latestRecommendationDate} onRefreshMood={() => void startRefresh('mood')} onRefreshHotStocks={() => void startRefresh('hot')} refreshingMood={isRefreshing('mood')} refreshingHotStocks={isRefreshing('hot')}/><MarketNewsHighlights data={data.marketNews} onRefresh={() => void startRefresh('news')} refreshing={isRefreshing('news')}/></div>
     <div className="dashboard-split"><section className="panel"><div className="panel-heading"><div><h2>Strong Buy Consensus</h2><p>Stocks with at least 60% BUY ratings · Calls through {latestCallDate}</p></div>{refreshButton('strong')}</div>{data.strongBuys.length ? <div className="consensus-list">{data.strongBuys.map((item) => <Link to={`/stocks/${item.stock.symbol}`} key={item.stock.symbol}><span className="ticker-circle">{item.stock.symbol.slice(0, 2)}</span><div><strong>{item.stock.symbol}</strong><small>{item.stock.companyName}</small></div><div className="percent"><strong>{item.buyPercentage}%</strong><small>BUY</small></div></Link>)}</div> : <EmptyState>No BUY consensus is available yet.</EmptyState>}</section>
-      <section className="panel latest-panel"><div className="panel-heading"><div><h2>Latest Recommendations</h2><p>Newest validated analyst calls · Latest source date {latestCallDate}</p></div><div className="panel-actions">{refreshButton('latest')}<Link to="/recommendations">View all →</Link></div></div>{data.latest.length ? <RecommendationsTable recommendations={data.latest.slice(0, 5)}/> : <EmptyState>No recommendations have been extracted yet.</EmptyState>}</section></div>
+      <section className="panel latest-panel"><div className="panel-heading"><div><h2>Latest Recommendations</h2><p>Newest validated analyst calls · Latest source date {latestCallDate}</p></div><div className="panel-actions">{refreshButton('latest')}<Link to="/calls?tab=recommendations">View all →</Link></div></div>{data.latest.length ? <RecommendationsTable recommendations={data.latest.slice(0, 5)}/> : <EmptyState>No recommendations have been extracted yet.</EmptyState>}</section></div>
     <section className="panel focus-panel"><div className="panel-heading"><div><h2>Focus for Today</h2><p>Important BSE corporate events for the selected date</p></div><div className="focus-date"><CalendarDays size={15}/><input type="date" value={focusDate} onChange={(event) => setFocusDate(event.target.value)}/><button type="button" onClick={() => setFocusDate(dateInputValue(new Date()))}>Today</button>{refreshButton('focus')}<Link to="/calendar">Full calendar →</Link></div></div>{focus?.events.length ? <CorporateEventList events={focus.events.slice(0, 12)} compact/> : <EmptyState>{focus ? 'No BSE corporate events are scheduled for this date.' : 'Loading corporate events…'}</EmptyState>}</section>
   </>;
 }

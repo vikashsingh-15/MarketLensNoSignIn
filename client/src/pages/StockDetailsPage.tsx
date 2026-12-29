@@ -320,7 +320,7 @@ export function StockDetailsPage() {
     {newsSentiment ? <NewsSentimentFeed data={newsSentiment}/> : !newsError && <section className="panel"><div className="market-data-loading"><span className="spinner"/>Loading ticker news sentiment…</div></section>}
 
     <section className="panel stock-strategy-panel">
-      <PanelToggle title={<>Strategy Screen Results</>} subtitle="Mechanical matches based on the latest Yahoo Finance scan" open={!!sections.strategy} onToggle={() => toggleSection('strategy')} aside={<div className="stock-strategy-actions">{strategyLoading && <span><i className="spinner"/>Updating this stock…</span>}<Link to="/strategy-screens">Explore all screens</Link></div>}/>
+      <PanelToggle title={<>Strategy Screen Results</>} subtitle="Mechanical matches based on the latest Yahoo Finance scan" open={!!sections.strategy} onToggle={() => toggleSection('strategy')} aside={<div className="stock-strategy-actions">{strategyLoading && <span><i className="spinner"/>Updating this stock…</span>}<Link to="/signals?tab=screens">Explore all screens</Link></div>}/>
       {sections.strategy && <>
       {strategyError && <div className="inline-error">{strategyError}</div>}
       {strategyScreens.length > 0 && <div className="stock-strategy-grid">{strategyScreens.map((screen) => <article key={screen._id}><span className={`strategy-status ${screen.status.toLowerCase()}`}>{screen.status === 'PASS' ? 'Match' : screen.status === 'NEAR' ? 'Near match' : screen.status === 'FAIL' ? 'No match' : 'Insufficient data'}</span><strong><MetricTip metric={strategyGlossaryIds[screen.strategy]}>{strategyNames[screen.strategy]}</MetricTip></strong><small>{screen.score}/100 score · {screen.dataCompleteness}% <MetricTip metric="dataCoverage">data coverage</MetricTip></small></article>)}</div>}
@@ -330,7 +330,7 @@ export function StockDetailsPage() {
     </section>
 
     <section className="panel stock-quant-panel">
-      <PanelToggle title={<>AI &amp; Quant Signals</>} subtitle="Five technical, fundamental, flow, and machine-learning engines" open={!!sections.quant} onToggle={() => toggleSection('quant')} aside={<div className="stock-strategy-actions">{quantLoading && <span><i className="spinner"/>Calculating signals…</span>}<Link to="/ai-signals">Explore AI signals</Link></div>}/>
+      <PanelToggle title={<>AI &amp; Quant Signals</>} subtitle="Five technical, fundamental, flow, and machine-learning engines" open={!!sections.quant} onToggle={() => toggleSection('quant')} aside={<div className="stock-strategy-actions">{quantLoading && <span><i className="spinner"/>Calculating signals…</span>}<Link to="/signals?tab=quant">Explore AI signals</Link></div>}/>
       {sections.quant && <>
       {quantError && <div className="inline-error">{quantError}</div>}
       {quantLoading && !quantResult && <div className="market-data-loading"><span className="spinner"/>Loading four years of daily data and calculating five engines…</div>}

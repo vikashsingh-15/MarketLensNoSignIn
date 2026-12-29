@@ -398,6 +398,20 @@ html[data-theme='dark'] .metric-subheading h3{color:#eef5f1}
 html[data-theme='dark'] .metric-subheading p{color:#8fa29a}
 html[data-theme='dark'] .metric-flag{color:#e2b64c!important}
 
+/* Tabbed pages */
+.page-tabs{display:inline-flex;align-items:center;gap:4px;padding:4px;margin-bottom:20px;max-width:100%;overflow:auto;background:white;border:1px solid #dce5e0;border-radius:11px;box-shadow:0 2px 8px rgba(17,44,32,.025)}
+.page-tabs button{border:0;border-radius:8px;background:transparent;color:#62736a;padding:9px 14px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}
+.page-tabs button:hover{color:#16895b}
+.page-tabs button.active{background:#e6f3ec;color:#147a50}
+.page-tabs button:focus-visible{outline:2px solid #18a66b;outline-offset:2px}
+.page-tab-panel:focus-visible{outline:2px solid #18a66b;outline-offset:4px;border-radius:8px}
+.page-tab-actions{display:flex;justify-content:flex-end;margin-bottom:16px}
+html[data-theme='dark'] .page-tabs{background:#151f1a;border-color:#26342d;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+html[data-theme='dark'] .page-tabs button{color:#a9bbb3}
+html[data-theme='dark'] .page-tabs button:hover{color:#3ecb92}
+html[data-theme='dark'] .page-tabs button.active{background:#1d2b24;color:#3ecb92}
+@media(max-width:760px){.page-tabs{display:flex;width:100%}.page-tabs button{flex:1}.page-tab-actions .sync-button{width:100%;justify-content:center}}
+
 /* Collapsible stock page panel headings */
 .collapsible-heading{align-items:center!important;gap:14px!important;flex-wrap:wrap}
 .collapsible-heading .panel-toggle{padding:2px 0}
