@@ -131,6 +131,55 @@ function requestErrorMessage(error: unknown) {
   return status ? `HTTP ${status} ${error.response?.statusText || ''}`.trim() : `${error.code || 'request failed'}: ${error.message}`;
 }
 
+export function extractPublishedDate(html: string): Date | null {
+  const $ = cheerio.load(html);
+  const candidates: unknown[] = [
+    $('meta[property="article:published_time"]').attr('content'),
+    $('meta[name="article:published_time"]').attr('content'),
+    $('meta[name="datePublished"]').attr('content'),
+    $('meta[property="datePublished"]').attr('content'),
+    $('meta[itemprop="datePublished"]').attr('content'),
+    $('meta[name="pubdate"]').attr('content'),
+    $('meta[name="publish-date"]').attr('content'),
+    $('meta[name="parsely-pub-date"]').attr('content'),
+    $('time[datetime]').first().attr('datetime'),
+  ];
+  $('script[type="application/ld+json"]').each((_index, element) => {
+    try {
+      const parsed: unknown = JSON.parse($(element).text());
+      const stack: unknown[] = Array.isArray(parsed) ? [...parsed] : [parsed];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        const record = node as Record<string, unknown>;
+        if (typeof record.datePublished === 'string') candidates.push(record.datePublished);
+        if (Array.isArray(record['@graph'])) stack.push(...record['@graph']);
+      }
+    } catch { /* ignore malformed JSON-LD */ }
+  });
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    const date = new Date(candidate);
+    if (Number.isNaN(date.getTime())) continue;
+    if (date.getTime() > Date.now() + 86_400_000) continue;
+    return date;
+  }
+  return null;
+}
+
+async function fetchArticlePublishedDate(url: string) {
+  try {
+    const { data } = await axios.get<string>(url, {
+      timeout: 12000,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MarketLens/1.0; +http://localhost)', 'Accept-Language': 'en-IN,en;q=0.9' },
+    });
+    return extractPublishedDate(data);
+  } catch (error) {
+    console.warn(`Article publish date could not be fetched: ${url} (${requestErrorMessage(error)})`);
+    return null;
+  }
+}
+
 async function fetchArticleText(url: string) {
   try {
     const article = await extract(url, { contentLengthThreshold: 150 }, {
@@ -323,9 +372,14 @@ async function scrapeMoneycontrolStockIdeas(publisher: InstanceType<typeof Publi
   await processInBatches([...discovered].slice(0, 50), 6, async ([url, title]) => {
     summary.webItems++;
     try {
+      const publishedAt = await fetchArticlePublishedDate(url);
+      if (!publishedAt) {
+        console.warn(`${publisher.name} publish date not found; skipping recommendation: ${url}`);
+        return;
+      }
       let article = await Article.findOne({ url });
       if (!article) {
-        article = await Article.create({ publisher: publisher._id, title, url, publishedAt: new Date(), processed: false });
+        article = await Article.create({ publisher: publisher._id, title, url, publishedAt, processed: false });
         summary.articlesAdded++;
       }
       const titleRecommendation = parseMoneycontrolRecommendation(title);
@@ -333,7 +387,7 @@ async function scrapeMoneycontrolStockIdeas(publisher: InstanceType<typeof Publi
         const [stock, broker] = await Promise.all([resolveStock(null, titleRecommendation.company), resolveBroker(titleRecommendation.broker)]);
         if (stock && broker) {
           resolvedSymbols.add(stock.symbol);
-          const result = await saveRecommendation({ stockId: stock._id, brokerId: broker._id, articleId: article._id, symbol: stock.symbol, brokerName: broker.name, recommendation: titleRecommendation.recommendation, targetPrice: titleRecommendation.targetPrice, date: article.publishedAt, confidence: 0.99 });
+          const result = await saveRecommendation({ stockId: stock._id, brokerId: broker._id, articleId: article._id, symbol: stock.symbol, brokerName: broker.name, recommendation: titleRecommendation.recommendation, targetPrice: titleRecommendation.targetPrice, date: publishedAt, confidence: 0.99 });
           article.processed = true;
           await markStructuredRecommendationNews(article, stock._id, titleRecommendation.recommendation, titleRecommendation.targetPrice, broker.name);
           if (result.created) summary.recommendationsCreated++; else summary.duplicates++;

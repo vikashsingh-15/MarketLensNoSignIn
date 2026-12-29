@@ -37,7 +37,7 @@ export function MarketMoodGauge({ mood, hotStocks, latestRecommendationDate, onR
     </div>
     <div className="mood-hot-stocks">
       <div className="mood-hot-heading">
-        <div><strong>Hot Stock Recommendations</strong><small>Most widely covered by unique brokers · Calls through {sourceDate(latestRecommendationDate)}</small></div>
+        <div><strong>Hot Stock Recommendations</strong><small>Ranked by recent broker calls · newer calls weigh more · Latest call {sourceDate(latestRecommendationDate)}</small></div>
         <div className="panel-actions"><button type="button" className="panel-refresh-button" onClick={onRefreshHotStocks} disabled={refreshingHotStocks}><RefreshCw size={13} className={refreshingHotStocks ? 'spin' : ''}/>{refreshingHotStocks ? 'Updating…' : 'Refresh'}</button><Link to="/hot-stocks">View all →</Link></div>
       </div>
       {hotStocks.length ? <div className="mood-hot-list">
