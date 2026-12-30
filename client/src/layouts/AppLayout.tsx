@@ -1,6 +1,7 @@
 import { Binoculars, CalendarDays, Flame, LayoutDashboard, Menu, Newspaper, ScanSearch, Search, X } from 'lucide-react';
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { StockSearch } from '../components/StockSearch';
 import { ThemeToggle } from '../components/ThemeToggle';
 
 const nav = [
@@ -17,7 +18,7 @@ export function AppLayout() {
       <ThemeToggle label className="sidebar-theme-toggle"/>
     </aside>
     {open && <button className="backdrop" onClick={() => setOpen(false)} aria-label="Close menu"/>}
-    <main><header className="mobile-header"><button onClick={() => setOpen(true)} aria-label="Open menu"><Menu/></button><strong>MarketLens</strong><ThemeToggle className="mobile-theme-toggle"/></header><div className="content"><Outlet/></div>
+    <main><header className="mobile-header"><button onClick={() => setOpen(true)} aria-label="Open menu"><Menu/></button><strong>MarketLens</strong><ThemeToggle className="mobile-theme-toggle"/></header><div className="topbar"><StockSearch/></div><div className="content"><Outlet/></div>
     <footer>MarketLens aggregates publicly reported analyst and broker recommendations for informational purposes only. It does not provide personalized investment advice. Always verify information with the original source before making investment decisions.</footer></main>
   </div>;
 }

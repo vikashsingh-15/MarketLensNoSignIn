@@ -1,8 +1,9 @@
 import { Activity, BrainCircuit, ChevronDown, ChevronUp, Gauge, RefreshCw, ShieldCheck, Target, TriangleAlert, Users, WalletCards } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { ALL_DATE_RANGE, DateRangeFilter, dateInputValue, dateRangeParams, type DateRangeValue } from '../components/DateRangeFilter';
+import { CollapsibleSection } from '../components/CollapsibleSection';
 import { Loading } from '../components/Loading';
 import { MetricTip } from '../components/MetricTip';
 import { RecommendationBadge } from '../components/RecommendationBadge';
@@ -81,9 +82,12 @@ export function StockDetailsPage() {
   const [advancedLoading, setAdvancedLoading] = useState(false);
   const [advancedError, setAdvancedError] = useState('');
   const [valuation, setValuation] = useState<StockValuation | null>(null);
+  const [valuationSymbol, setValuationSymbol] = useState('');
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
   const [fairValueOpen, setFairValueOpen] = useState(false);
+  const valuationRequestRef = useRef(0);
+  const fairValueRef = useRef<HTMLElement>(null);
   const [sections, setSections] = useState<Record<string, boolean>>({});
   const toggleSection = (key: string) => setSections((current) => ({ ...current, [key]: !current[key] }));
   const [aaaBondYield, setAaaBondYield] = useState('8');
@@ -162,15 +166,21 @@ export function StockDetailsPage() {
   }, [symbol]);
 
   const loadValuation = async () => {
+    const requestId = ++valuationRequestRef.current;
+    setValuationSymbol(symbol);
     setValuationLoading(true); setValuationError('');
     try {
       const { data: response } = await api.get<StockValuation>(`/stocks/${symbol}/valuation`, {
         params: { aaaBondYield, marginOfSafety },
       });
+      if (requestId !== valuationRequestRef.current) return;
       setValuation(response);
     }
-    catch (error) { setValuationError(getApiErrorMessage(error, `Fair value estimates are unavailable for ${symbol}.`)); }
-    finally { setValuationLoading(false); }
+    catch (error) {
+      if (requestId !== valuationRequestRef.current) return;
+      setValuationError(getApiErrorMessage(error, `Fair value estimates are unavailable for ${symbol}.`));
+    }
+    finally { if (requestId === valuationRequestRef.current) setValuationLoading(false); }
   };
 
   useEffect(() => {
@@ -179,12 +189,22 @@ export function StockDetailsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
 
+  const openFairValue = () => {
+    setFairValueOpen(true);
+    requestAnimationFrame(() => fairValueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+
   const loadAdvanced = async () => {
     setAdvancedLoading(true); setAdvancedError('');
     try { const { data: response } = await api.get(`/stocks/${symbol}/market-data/advanced`); setAdvanced(response); }
     catch (error) { setAdvancedError(getApiErrorMessage(error, `Advanced metrics are unavailable for ${symbol}.`)); }
     finally { setAdvancedLoading(false); }
   };
+
+  const currentValuation = valuationSymbol === symbol ? valuation : null;
+  const valuationDisplayLoading = valuationLoading || valuationSymbol !== symbol;
+  const fairValueMedian = currentValuation && !currentValuation.unavailable ? currentValuation.summary.fairValueMedian : null;
+  const fairValueUpside = currentValuation && !currentValuation.unavailable ? currentValuation.summary.upsidePercent : null;
 
   if (!data) return <Loading/>;
   const a = data.analytics;
@@ -204,7 +224,19 @@ export function StockDetailsPage() {
   const analystScoreFlag = hasNumber(analystScore) && (analystScore < 1 || analystScore > 5) ? 'Outside the 1 to 5 scale. Check the source.' : null;
 
   return <>
-    <div className="stock-hero"><div><div className="stock-title"><span className="ticker-circle large">{data.stock.symbol.slice(0, 2)}</span><div><h1>{data.stock.symbol}</h1><p>{data.stock.companyName} · {data.stock.exchange}</p></div></div></div>{marketData && <div className="hero-market-price"><small><MetricTip metric="currentPrice">Market price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)}</span></div>}</div>
+    <div className="stock-hero">
+      <div><div className="stock-title"><span className="ticker-circle large">{data.stock.symbol.slice(0, 2)}</span><div><h1>{data.stock.symbol}</h1><p>{data.stock.companyName} · {data.stock.exchange}</p></div></div></div>
+      <div className="stock-hero-prices">
+        {marketData && <div className="hero-market-price"><small><MetricTip metric="currentPrice">Market price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)}</span></div>}
+        <button type="button" className="hero-fair-value" onClick={openFairValue} aria-label="Open fair value estimates">
+          <small>Fair Value</small>
+          {valuationDisplayLoading ? <span className="hero-fair-value-loading"><span className="spinner"/>Loading…</span> : hasNumber(fairValueMedian) ? <>
+            <strong>{marketCurrency(fairValueMedian, currentValuation?.currency)}</strong>
+            {hasNumber(fairValueUpside) && <span className={fairValueUpside >= 0 ? 'buy-text' : 'sell-text'}>{`${fairValueUpside >= 0 ? '+' : ''}${fairValueUpside.toFixed(1)}%`}</span>}
+          </> : <strong>{dash}</strong>}
+        </button>
+      </div>
+    </div>
 
     {marketError && <div className="sync-status error">{marketError}</div>}
     {!marketData && !marketError && <section className="panel"><div className="market-data-loading"><span className="spinner"/>Loading Yahoo Finance market data…</div></section>}
@@ -222,7 +254,7 @@ export function StockDetailsPage() {
           <article className="market-metric range"><small><MetricTip metric="range52Week">52-Week Range</MetricTip></small><div className="range-track"><span style={{ left: `${rangePosition}%` }}/></div><div className="range-labels"><em>{marketCurrency(marketData.fiftyTwoWeekLow, marketData.currency)}</em><strong>{rangePosition.toFixed(0)}%</strong><em>{marketCurrency(marketData.fiftyTwoWeekHigh, marketData.currency)}</em></div><p>{rangePosition < 35 ? 'Trading nearer its 52-week low' : rangePosition > 65 ? 'Trading nearer its 52-week high' : 'Trading near the middle of its yearly range'}</p></article>
           <article className="market-metric day-range"><small><MetricTip metric="dayRange">Day Range</MetricTip> &amp; <MetricTip metric="volume">Volume</MetricTip></small><div className="range-track"><span style={{ left: `${dayRangePosition}%` }}/></div><div className="range-labels"><em>{marketCurrency(marketData.dayLow, marketData.currency)}</em><strong>{dayRangePosition.toFixed(0)}%</strong><em>{marketCurrency(marketData.dayHigh, marketData.currency)}</em></div><p>Volume {compactNumber(marketData.volume)} shares · Avg {compactNumber(marketData.averageVolume)}</p></article>
         </div>
-        <div className="metric-subheading"><h3>More Price &amp; Valuation Data</h3><p>Extra fields from the same Yahoo Finance quote and fundamentals call</p></div>
+        <CollapsibleSection title={<>More Price &amp; Valuation Data</>} subtitle="Extra fields from the same Yahoo Finance quote and fundamentals call">
         <div className="quality-grid extended-grid">
           <DataCard label={<MetricTip metric="previousClose">Previous Close</MetricTip>} value={currencyOrNa(marketData.previousClose, marketData.currency)} flag={flagFor(marketData.previousClose, 'price')} description="Close of the previous trading day."/>
           <DataCard label={<MetricTip metric="openPrice">Open Price</MetricTip>} value={currencyOrNa(ext?.open, marketData.currency)} flag={flagFor(ext?.open, 'price')} description="First traded price of the session."/>
@@ -237,6 +269,7 @@ export function StockDetailsPage() {
           <DataCard label={<MetricTip metric="enterpriseValue">Enterprise Value</MetricTip>} value={currencyOrNa(ext?.enterpriseValue, marketData.currency, true)} flag={flagFor(ext?.enterpriseValue, 'money')} description="Market cap plus debt minus cash."/>
           <DataCard label={<MetricTip metric="evToRevenue">EV / Revenue</MetricTip>} value={ratioOrNa(ext?.enterpriseToRevenue)} flag={flagFor(ext?.enterpriseToRevenue, 'ratio')} description="Enterprise value divided by revenue."/>
         </div>
+        </CollapsibleSection>
         <div className="yahoo-trend"><div><small><MetricTip metric="analystOpinion">Yahoo Analyst Opinion</MetricTip></small><strong>{marketData.yahooRecommendation.key?.replaceAll('_', ' ') || 'Not available'}</strong><p>A separate opinion from MarketLens broker consensus</p><p><MetricTip metric="analystScore">Analyst score</MetricTip> {hasNumber(analystScore) ? `${analystScore.toFixed(2)} / 5` : na}{analystScoreFlag ? <span className="metric-flag"><TriangleAlert size={11}/>{analystScoreFlag}</span> : null}</p><p><MetricTip metric="targetRange">Target range</MetricTip> {currencyOrNa(marketData.analystTarget.low, marketData.currency)} – {currencyOrNa(marketData.analystTarget.high, marketData.currency)} · Median {currencyOrNa(marketData.analystTarget.median, marketData.currency)}</p></div>{trend ? <div className="trend-tally"><span className="strong-buy"><b>{trend.strongBuy}</b>Strong Buy</span><span className="buy"><b>{trend.buy}</b>Buy</span><span className="hold"><b>{trend.hold}</b>Hold</span><span className="sell"><b>{trend.sell}</b>Sell</span><span className="strong-sell"><b>{trend.strongSell}</b>Strong Sell</span></div> : <span className="metric-unavailable">No analyst trend available</span>}</div>
       </>}
       </section>
@@ -251,7 +284,7 @@ export function StockDetailsPage() {
           <QualityCard label={<MetricTip metric="operatingMargin">Operating Margin</MetricTip>} value={decimalPercent(marketData.quality.operatingMargin)} description="Pricing power and operating cost discipline."/>
           <QualityCard label={<MetricTip metric="pegRatio">PEG Ratio</MetricTip>} value={ratio(marketData.quality.pegRatio, '')} description="P/E adjusted for expected earnings growth."/>
         </div>
-        <div className="metric-subheading"><h3>More Fundamentals</h3><p>Profitability, balance sheet and growth fields from the same Yahoo Finance call</p></div>
+        <CollapsibleSection title="More Fundamentals" subtitle="Profitability, balance sheet and growth fields from the same Yahoo Finance call">
         <div className="quality-grid extended-grid">
           <DataCard label={<MetricTip metric="profitMargin">Profit Margin</MetricTip>} value={percentOrNa(ext?.profitMargin ?? screening?.profitMargin)} flag={flagFor(ext?.profitMargin ?? screening?.profitMargin, 'percent')} description="Net profit as a share of revenue."/>
           <DataCard label={<MetricTip metric="grossMargin">Gross Margin</MetricTip>} value={percentOrNa(ext?.grossMargin)} flag={flagFor(ext?.grossMargin, 'percent')} description="Gross profit as a share of revenue."/>
@@ -268,18 +301,19 @@ export function StockDetailsPage() {
           <DataCard label={<MetricTip metric="totalDebt">Total Debt</MetricTip>} value={currencyOrNa(ext?.totalDebt ?? screening?.totalDebt, marketData.currency, true)} flag={flagFor(ext?.totalDebt ?? screening?.totalDebt, 'money')} description="All short-term and long-term borrowings."/>
           <DataCard label={<MetricTip metric="operatingCashFlow">Operating Cash Flow</MetricTip>} value={currencyOrNa(screening?.operatingCashFlow, marketData.currency, true)} flag={flagFor(screening?.operatingCashFlow, 'money')} description="Cash from normal business operations."/>
         </div>
+        </CollapsibleSection>
         </>}
       </section>
     </>}
 
-    <section className="panel fair-value-panel">
+    <section className="panel fair-value-panel" ref={fairValueRef}>
       <div className="panel-heading fair-value-heading">
         <button type="button" className="panel-toggle" onClick={() => setFairValueOpen((value) => !value)} aria-expanded={fairValueOpen}>
           <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Four standard formulas using annual statements and the current price · click to {fairValueOpen ? 'close' : 'open'}</p></span>
           <span className="panel-toggle-icon">{fairValueOpen ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
         </button>
         <div className="fair-value-heading-actions">
-          {valuation && !valuation.unavailable && valuation.summary.fairValueMedian != null && <span className="fair-value-peek">Median {marketCurrency(valuation.summary.fairValueMedian)}</span>}
+          {currentValuation && !currentValuation.unavailable && currentValuation.summary.fairValueMedian != null && <span className="fair-value-peek">Median {marketCurrency(currentValuation.summary.fairValueMedian)}</span>}
           <button className="secondary-button" onClick={() => { setFairValueOpen(true); void loadValuation(); }} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button>
         </div>
       </div>
@@ -291,16 +325,16 @@ export function StockDetailsPage() {
           <p>AAA bond yield changes the Graham growth formula. Margin of safety changes the buy-below price. Values use the cached statements, so they do not call Yahoo again.</p>
         </div>
         {valuationError && <div className="inline-error">{valuationError}</div>}
-        {valuationLoading && !valuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
-        {valuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
-        {valuation && !valuation.unavailable && <>
+        {valuationDisplayLoading && !currentValuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
+        {currentValuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
+        {currentValuation && !currentValuation.unavailable && <>
           <div className="fair-value-summary">
-            <article className="fair-value-card fair-value-card-range"><small>Fair Value Range</small><strong>{valuation.summary.fairValueLow != null && valuation.summary.fairValueHigh != null ? `${marketCurrency(valuation.summary.fairValueLow)} – ${marketCurrency(valuation.summary.fairValueHigh)}` : dash}</strong><p>Lowest to highest of {valuation.summary.methodCount} available method(s).</p></article>
-            <article className="fair-value-card fair-value-card-median"><small><MetricTip metric="medianFairValue">Fair Value (Median)</MetricTip></small><strong>{marketCurrency(valuation.summary.fairValueMedian)}</strong><p>{valuation.summary.upsidePercent != null ? `${valuation.summary.upsidePercent >= 0 ? '+' : ''}${valuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(valuation.currentPrice)}` : 'Median of the available methods.'}</p></article>
-            <article className="fair-value-card fair-value-card-buy"><small>Buy Below ({Math.round(valuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(valuation.summary.buyBelowPrice)}</strong><p>Median fair value minus the margin of safety.</p></article>
+            <article className="fair-value-card fair-value-card-range"><small>Fair Value Range</small><strong>{currentValuation.summary.fairValueLow != null && currentValuation.summary.fairValueHigh != null ? `${marketCurrency(currentValuation.summary.fairValueLow)} – ${marketCurrency(currentValuation.summary.fairValueHigh)}` : dash}</strong><p>Lowest to highest of {currentValuation.summary.methodCount} available method(s).</p></article>
+            <article className="fair-value-card fair-value-card-median"><small><MetricTip metric="medianFairValue">Fair Value (Median)</MetricTip></small><strong>{marketCurrency(currentValuation.summary.fairValueMedian)}</strong><p>{currentValuation.summary.upsidePercent != null ? `${currentValuation.summary.upsidePercent >= 0 ? '+' : ''}${currentValuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(currentValuation.currentPrice)}` : 'Median of the available methods.'}</p></article>
+            <article className="fair-value-card fair-value-card-buy"><small>Buy Below ({Math.round(currentValuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(currentValuation.summary.buyBelowPrice)}</strong><p>Median fair value minus the margin of safety.</p></article>
           </div>
           <div className="fair-value-methods">
-            {valuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}`}>
+            {currentValuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}`}>
               <header><h3><MetricTip metric={fairValueGlossaryIds[method.key]}>{method.name}</MetricTip></h3>{method.fairValue == null && <span>Not available</span>}</header>
               <strong>{marketCurrency(method.fairValue)}</strong>
               <p>{method.note ?? method.description}</p>
@@ -308,9 +342,9 @@ export function StockDetailsPage() {
           </div>
           <details className="fair-value-details">
             <summary>Show formula assumptions and method guidance</summary>
-            {valuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
-            {valuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
-            {valuation.notes.map((note) => <p key={note}>{note}</p>)}
+            {currentValuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
+            {currentValuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
+            {currentValuation.notes.map((note) => <p key={note}>{note}</p>)}
           </details>
         </>}
       </>}
