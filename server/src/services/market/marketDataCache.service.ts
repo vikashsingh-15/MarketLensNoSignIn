@@ -15,7 +15,7 @@ export type CacheMetadata = { status: CacheStatus; fetchedAt: string; expiresAt:
 
 const refreshes = new Map<string, Promise<Record<string, unknown>>>();
 // Bump a kind version when stored values change meaning, so old cached data is not reused.
-const CACHE_VERSION: Partial<Record<MarketDataCacheKind, number>> = { QUOTE: 2, FUNDAMENTALS: 4, ADVANCED: 2, VALUATION: 2 };
+const CACHE_VERSION: Partial<Record<MarketDataCacheKind, number>> = { QUOTE: 2, FUNDAMENTALS: 4, ADVANCED: 2, VALUATION: 3 };
 const cacheKey = (stock: Pick<IStock, 'symbol' | 'exchange'>, kind: MarketDataCacheKind) => {
   const version = CACHE_VERSION[kind];
   return `${stock.exchange}:${stock.symbol}:${kind}${version ? `:V${version}` : ''}`.toUpperCase();

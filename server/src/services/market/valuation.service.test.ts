@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  assessConfidence,
   classifyStock,
   computeValuation,
   filterPeerMultiples,
+  growthEstimate,
   summarisePeerMultiple,
   type PeerMultiples,
   type PeerPercentiles,
@@ -47,6 +49,8 @@ const peers: PeerMultiples = {
   evEbitda: peer(6, 8, 10),
   industry: 'Software',
   sector: 'Technology',
+  industryCount: 9,
+  sectorCount: 20,
 };
 
 const financial: StockClassification = { type: 'financial', sector: 'Financial Services', industry: 'Banks—Regional', known: true, basis: 'test' };
@@ -95,6 +99,31 @@ test('classification uses Yahoo sector and industry, and unknown falls back to g
   assert.match(missing.basis, /missing/i);
 });
 
+test('dividend-stable requires dividends in each of the last 5 years and a payout of at least 40%, not sector alone', () => {
+  const utilitySector = { sector: 'Utilities', industry: 'Utilities—Regulated Electric' };
+  const stable = classifyStock({ ...utilitySector, dividendYield: 0.04, years: fiveYears() });
+  assert.equal(stable.type, 'dividend-stable');
+  assert.match(stable.basis, /payout ratio/i);
+
+  const missedYear = fiveYears();
+  missedYear[2] = { ...missedYear[2]!, dividendPerShare: 0 };
+  const gap = classifyStock({ ...utilitySector, dividendYield: 0.04, years: missedYear });
+  assert.equal(gap.type, 'general');
+  assert.match(gap.basis, /not paid in each of the last 5 years/i);
+
+  const tooFewYears = fiveYears().slice(-4);
+  assert.equal(classifyStock({ ...utilitySector, dividendYield: 0.04, years: tooFewYears }).type, 'general');
+
+  const lowPayout = fiveYears().map((item) => ({ ...item, dividendPerShare: 2 }));
+  const low = classifyStock({ ...utilitySector, dividendYield: 0.04, years: lowPayout });
+  assert.equal(low.type, 'general');
+  assert.match(low.basis, /below 40\.0%/i);
+
+  // Sector alone is not enough: a utility with no dividend data is general.
+  const noDividends = fiveYears().map((item) => ({ ...item, dividendPerShare: null }));
+  assert.equal(classifyStock({ ...utilitySector, dividendYield: null, years: noDividends }).type, 'general');
+});
+
 test('peer multiples exclude negatives and outliers, use 25th/50th/75th percentile, and fall back to sector', () => {
   const filtered = filterPeerMultiples([-5, 0, 10, 12, 14, 16, 18, 200, 400], { min: 0.5, max: 150 });
   assert.deepEqual(filtered, [10, 12, 14, 16, 18]);
@@ -124,16 +153,19 @@ test('financial stocks use justified P/B and peer P/B only, with no DCF, Graham 
   assert.deepEqual(keys, ['JUSTIFIED_PB', 'PEER_PB']);
   assert.ok(!keys.includes('DCF') && !keys.includes('GRAHAM_NUMBER') && !keys.includes('GRAHAM_GROWTH') && !keys.includes('EV_EBITDA_AVG'));
   const justified = result.methods.find((method) => method.key === 'JUSTIFIED_PB')!;
-  // (0.18 - 0.10) / (0.12 - 0.10) x 200 = 800
-  assert.equal(justified.fairValue, 800);
-  assert.ok(justified.bearValue != null && justified.bullValue != null && justified.bearValue < justified.bullValue);
+  // Uses config long-term growth 5%, not the input 10% growth:
+  // (0.18 - 0.05) / (0.12 - 0.05) x 200 = 371.43
+  assert.equal(justified.fairValue, 371.43);
+  assert.equal(justified.bearValue, 311.11);
+  assert.equal(justified.bullValue, 480);
   const pbp = result.methods.find((method) => method.key === 'PEER_PB')!;
   assert.equal(pbp.fairValue, 500);
   assert.equal(pbp.bearValue, 400);
   assert.equal(pbp.bullValue, 600);
-  // 0.6 x 800 + 0.4 x 500 = 680
-  assert.equal(result.summary.baseValue, 680);
-  assert.equal(result.summary.fairValueMedian, 680);
+  // 0.6 x 371.43 + 0.4 x 500 = 422.86
+  assert.equal(result.summary.baseValue, 422.86);
+  assert.equal(result.summary.fairValueMedian, 422.86);
+  assert.deepEqual(result.summary.weighting.map((item) => [item.key, item.weight]), [['JUSTIFIED_PB', 60], ['PEER_PB', 40]]);
   assert.equal(result.summary.methodCount, 2);
   assert.equal(result.unavailable, false);
   assert.equal(result.summary.status, 'OK');
@@ -147,8 +179,8 @@ test('dividend-stable stocks use DDM, peer P/E and DCF, and Graham stays referen
   const keys = result.methods.map((method) => method.key);
   assert.deepEqual(keys, ['DDM', 'PEER_PE', 'DCF', 'GRAHAM_NUMBER', 'GRAHAM_GROWTH']);
   const ddm = result.methods.find((method) => method.key === 'DDM')!;
-  // 10 x 1.08 / (0.12 - 0.08) = 270
-  assert.equal(ddm.fairValue, 270);
+  // Uses config long-term growth 5%: 10 x 1.05 / (0.12 - 0.05) = 150
+  assert.equal(ddm.fairValue, 150);
   const peValue = result.methods.find((method) => method.key === 'PEER_PE')!;
   assert.equal(peValue.fairValue, 500);
   const dcf = result.methods.find((method) => method.key === 'DCF')!;
@@ -160,7 +192,8 @@ test('dividend-stable stocks use DDM, peer P/E and DCF, and Graham stays referen
   assert.equal(result.summary.methodCount, 3);
   assert.equal(result.summary.weighting.length, 3);
   assert.ok(result.summary.weighting.every((item) => item.key !== 'GRAHAM_NUMBER' && item.key !== 'GRAHAM_GROWTH'));
-  const expected = (0.4 * 270 + 0.3 * 500 + 0.3 * dcf.fairValue!) / 1;
+  assert.deepEqual(result.summary.weighting.map((item) => [item.key, item.weight]), [['DDM', 50], ['PEER_PE', 25], ['DCF', 25]]);
+  const expected = (50 * 150 + 25 * 500 + 25 * dcf.fairValue!) / 100;
   assert.equal(result.summary.baseValue, Math.round(expected * 100) / 100);
   assert.ok(result.summary.bearValue != null && result.summary.bullValue != null);
   assert.ok(result.summary.bearValue! < result.summary.baseValue! && result.summary.baseValue! < result.summary.bullValue!);
@@ -183,8 +216,9 @@ test('cyclical stocks use EV/EBITDA on 5-year average EBITDA and peer P/B, witho
   const pb = result.methods.find((method) => method.key === 'PEER_PB')!;
   // 200 x 1.5 = 300
   assert.equal(pb.fairValue, 300);
-  // 0.6 x 112 + 0.4 x 300 = 187.2
-  assert.equal(result.summary.baseValue, 187.2);
+  assert.deepEqual(result.summary.weighting.map((item) => [item.key, item.weight]), [['EV_EBITDA_AVG', 70], ['PEER_PB', 30]]);
+  // 0.7 x 112 + 0.3 x 300 = 168.4
+  assert.equal(result.summary.baseValue, 168.4);
   assert.equal(result.summary.methodCount, 2);
 });
 
@@ -198,6 +232,14 @@ test('general stocks use DCF, peer P/E and peer EV/EBITDA, with Graham reference
   // latest EBITDA 1800 x 8 = 14400 - 1000 + 200 = 13600 / 100 = 136
   assert.equal(ev.fairValue, 136);
   assert.equal(result.summary.methodCount, 3);
+  assert.deepEqual(result.summary.weighting.map((item) => [item.key, item.weight]), [['DCF', 50], ['PEER_PE', 25], ['PEER_EV_EBITDA', 25]]);
+  assert.deepEqual(result.peerCoverage, {
+    industryCachedPeers: 9,
+    sectorCachedPeers: 20,
+    pe: { usable: 8, level: 'industry' },
+    pb: { usable: 8, level: 'industry' },
+    evEbitda: { usable: 8, level: 'industry' },
+  });
   assert.ok(result.reverseDcf.applicable);
   assert.ok(result.reverseDcf.impliedGrowth != null && Number.isFinite(result.reverseDcf.impliedGrowth));
 });
@@ -238,7 +280,7 @@ test('negative earnings or cash flow never produce a value', () => {
     classification: general,
     years: fiveYears({ netIncome: -500, freeCashFlow: -300, ebitda: -100 }),
     trailingEps: -5,
-    peers: { pe: peer(15, 20, 25), pb: null, evEbitda: peer(6, 8, 10), industry: 'Software', sector: 'Technology' },
+    peers: { pe: peer(15, 20, 25), pb: null, evEbitda: peer(6, 8, 10), industry: 'Software', sector: 'Technology', industryCount: 6, sectorCount: 12 },
   }));
   // Peer EV/EBITDA still needs positive EBITDA, so no method applies.
   assert.equal(allNegative.unavailable, true);
@@ -276,7 +318,7 @@ test('missing data gives general low confidence and "Not enough data" with no in
 });
 
 test('missing peers or dividend skip only the affected methods', () => {
-  const noPeers = computeValuation(baseInput({ classification: general, peers: { pe: null, pb: null, evEbitda: null, industry: 'Software', sector: 'Technology' } }));
+  const noPeers = computeValuation(baseInput({ classification: general, peers: { pe: null, pb: null, evEbitda: null, industry: 'Software', sector: 'Technology', industryCount: 0, sectorCount: 0 } }));
   assert.equal(noPeers.methods.find((method) => method.key === 'PEER_PE')!.fairValue, null);
   assert.match(noPeers.methods.find((method) => method.key === 'PEER_PE')!.note ?? '', /at least 5 comparable peers/i);
   assert.ok(noPeers.methods.find((method) => method.key === 'DCF')!.fairValue != null);
@@ -337,4 +379,92 @@ test('currency and share units are handled consistently', () => {
   assert.ok(Math.abs(split.summary.upsidePercent! - inr.summary.upsidePercent!) < 0.1);
   assert.ok(split.reverseDcf.impliedGrowth != null && inr.reverseDcf.impliedGrowth != null);
   assert.ok(Math.abs(split.reverseDcf.impliedGrowth - inr.reverseDcf.impliedGrowth) < 0.002);
+});
+
+test('justified P/B and the dividend model use config long-term growth varied by +/-1 point, not the 5-year CAGR', () => {
+  const steepCashFlow = [
+    year('2021-03-31', { freeCashFlow: 100, netIncome: 900 }),
+    year('2022-03-31', { freeCashFlow: 300, netIncome: 950 }),
+    year('2023-03-31', { freeCashFlow: 700, netIncome: 1000 }),
+    year('2024-03-31', { freeCashFlow: 1100, netIncome: 1050 }),
+    year('2025-03-31', { freeCashFlow: 1600, netIncome: 1100 }),
+  ];
+  // Financial stock: justified P/B uses config 5% growth, not the steep free cash flow CAGR.
+  const financialResult = computeValuation(baseInput({
+    classification: financial,
+    years: steepCashFlow,
+    peers: { ...peers, pb: peer(2, 2.5, 3) },
+    roe: 0.18,
+    bookValuePerShare: 200,
+    costOfEquity: 0.12,
+    growth: null,
+  }));
+  const justified = financialResult.methods.find((method) => method.key === 'JUSTIFIED_PB')!;
+  // (0.18 - 0.05) / (0.12 - 0.05) x 200 = 371.43
+  assert.equal(justified.fairValue, 371.43);
+  // Bear: growth 4%, cost of equity 13% -> 311.11. Bull: growth 6%, cost of equity 11% -> 480.
+  assert.equal(justified.bearValue, 311.11);
+  assert.equal(justified.bullValue, 480);
+  assert.match(justified.description, /long-term growth g = 5\.0%/i);
+  assert.match(justified.description, /not the 5-year CAGR/i);
+
+  // Financial stocks never use free cash flow growth.
+  const financialGrowth = growthEstimate(steepCashFlow, { allowFreeCashFlow: false });
+  assert.match(financialGrowth?.basis ?? '', /^Net income CAGR/i);
+  assert.equal(/free cash flow/i.test(financialGrowth?.basis ?? ''), false);
+  assert.match(growthEstimate(steepCashFlow)?.basis ?? '', /^Free cash flow CAGR/i);
+
+  // DDM also uses config 5% growth, not the supplied 15% growth rate.
+  const ddmResult = computeValuation(baseInput({
+    classification: dividendStable,
+    years: steepCashFlow,
+    dividendPerShare: 10,
+    costOfEquity: 0.12,
+    growth: { rate: 0.15, basis: 'Net income CAGR of 15.0%' },
+  }));
+  const ddm = ddmResult.methods.find((method) => method.key === 'DDM')!;
+  // 10 x 1.05 / (0.12 - 0.05) = 150
+  assert.equal(ddm.fairValue, 150);
+  // Bear: growth 4%, cost of equity 13% -> 115.56. Bull: growth 6%, cost of equity 11% -> 212.
+  assert.equal(ddm.bearValue, 115.56);
+  assert.equal(ddm.bullValue, 212);
+  assert.match(ddm.description, /long-term growth g = 5\.0%/i);
+});
+
+test('a bear or bull case that cannot be calculated is null, not the base value, and shows why', () => {
+  // Base discount 7% and terminal growth 5% work, but the bull discount 6% is too close to 5% terminal growth.
+  const result = computeValuation(baseInput({
+    classification: general,
+    discountRate: 0.07,
+    discountRateBasis: 'WACC 7.0%',
+  }));
+  const dcf = result.methods.find((method) => method.key === 'DCF')!;
+  assert.ok(dcf.fairValue != null);
+  assert.ok(dcf.bearValue != null);
+  assert.equal(dcf.bullValue, null);
+  assert.notEqual(dcf.bullValue, dcf.fairValue);
+  assert.match(dcf.bullNote ?? '', /discount rate is too close to terminal growth/i);
+  // The summary bull value is also null because one applicable method has no bull case.
+  assert.equal(result.summary.bullValue, null);
+  assert.notEqual(result.summary.bullValue, result.summary.baseValue);
+  assert.match(result.summary.bullNote ?? '', /DCF/i);
+  assert.match(result.summary.bullNote ?? '', /too close to terminal growth/i);
+  assert.ok(result.summary.bearValue != null);
+  assert.ok(result.notes.some((note) => /Bull case is not available/i.test(note)));
+});
+
+test('confidence is High only under 15 months, Medium between 15 and 18, and Low over 18', () => {
+  const atMonths = (months: number) => assessConfidence({
+    classification: general,
+    applicableValues: [100, 104, 108],
+    baseValue: 104,
+    latestStatementDate: new Date(NOW.getTime() - months * 30.4375 * 24 * 60 * 60 * 1000),
+    missingInputs: [],
+    peerFallbackUsed: false,
+    now: NOW,
+  });
+  assert.equal(atMonths(14).level, 'HIGH');
+  assert.equal(atMonths(15).level, 'MEDIUM');
+  assert.equal(atMonths(18).level, 'MEDIUM');
+  assert.equal(atMonths(19).level, 'LOW');
 });

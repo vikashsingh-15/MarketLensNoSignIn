@@ -58,7 +58,14 @@ export type ValuationStockType = 'financial' | 'dividend-stable' | 'cyclical' | 
 export type ValuationConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
 export interface FairValueMethod {
   key: FairValueMethodKey; name: string; fairValue: number | null; bearValue: number | null; bullValue: number | null;
+  bearNote?: string | null; bullNote?: string | null;
   description: string; note: string | null; referenceOnly: boolean; weight?: number;
+}
+export interface PeerCoverage {
+  industryCachedPeers: number; sectorCachedPeers: number;
+  pe: { usable: number; level: 'industry' | 'sector' } | null;
+  pb: { usable: number; level: 'industry' | 'sector' } | null;
+  evEbitda: { usable: number; level: 'industry' | 'sector' } | null;
 }
 export interface PeerPercentiles { p25: number; p50: number; p75: number; count: number; level: 'industry' | 'sector' }
 export interface StockValuation {
@@ -68,7 +75,7 @@ export interface StockValuation {
   methods: FairValueMethod[];
   summary: {
     fairValueLow: number | null; fairValueHigh: number | null; fairValueMedian: number | null;
-    bearValue: number | null; baseValue: number | null; bullValue: number | null;
+    bearValue: number | null; bearNote?: string | null; baseValue: number | null; bullValue: number | null; bullNote?: string | null;
     marginOfSafetyPercent: number; buyBelowPrice: number | null; upsidePercent: number | null; methodCount: number;
     confidence: ValuationConfidence; confidenceReasons: string[]; status: 'OK' | 'NOT_ENOUGH_DATA';
     weighting: Array<{ key: FairValueMethodKey; name: string; weight: number; weightShare: number }>;
@@ -80,10 +87,11 @@ export interface StockValuation {
     normalisedFreeCashFlow: number | null; normalisedFreeCashFlowYears: number | null;
     normalisedEbitda: number | null; normalisedEbitdaYears: number | null;
     dividendPerShare: number | null; dividendPerShareBasis: string | null;
-    costOfEquity: number; costOfEquityBasis: string; discountRate: number; discountRateBasis: string; terminalGrowth: number;
+    costOfEquity: number; costOfEquityBasis: string; discountRate: number; discountRateBasis: string; terminalGrowth: number; longTermGrowth?: number;
     peerSample: { pe: PeerPercentiles | null; pb: PeerPercentiles | null; evEbitda: PeerPercentiles | null };
   };
-  assumptions?: { aaaBondYield: number; marginOfSafety: number; asOf?: string; riskFreeRate?: number; equityRiskPremium?: number; terminalGrowth?: number };
+  peerCoverage?: PeerCoverage;
+  assumptions?: { aaaBondYield: number; marginOfSafety: number; asOf?: string; riskFreeRate?: number; equityRiskPremium?: number; terminalGrowth?: number; longTermGrowth?: number };
   guidance: Array<{ stockType: string; method: string }>;
   notes: string[];
   unavailable: boolean;

@@ -6,12 +6,13 @@ import { computeBetaVsNifty, getCoreMarketData, loadValuationHistory, type Valua
 
 const FUNDAMENTAL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const DEGRADED_FALLBACK_TTL_MS = 5 * 60 * 1000;
-export const VALUATION_FORMULA_VERSION = 2;
+export const VALUATION_FORMULA_VERSION = 3;
 
 // Rate assumptions now live in config with an as-of date.
 export const DEFAULT_RISK_FREE_RATE = VALUATION_CONFIG.rates.riskFreeRate;
 export const DEFAULT_EQUITY_RISK_PREMIUM = VALUATION_CONFIG.rates.equityRiskPremium;
 export const DEFAULT_TERMINAL_GROWTH = VALUATION_CONFIG.rates.terminalGrowth;
+export const DEFAULT_LONG_TERM_GROWTH = VALUATION_CONFIG.rates.longTermGrowth;
 export const DEFAULT_AAA_BOND_YIELD = VALUATION_CONFIG.rates.aaaBondYield;
 export const DEFAULT_MARGIN_OF_SAFETY = VALUATION_CONFIG.rates.marginOfSafety;
 
@@ -91,8 +92,6 @@ export interface StockClassification {
 const FINANCIAL_INDUSTRY_PATTERN = /bank|nbfc|insurance|financ|capital markets|asset management|credit|broker|mortgage|invest/i;
 const CYCLICAL_SECTORS = new Set(['basic materials', 'energy', 'industrials', 'consumer cyclical', 'real estate']);
 const CYCLICAL_INDUSTRY_PATTERN = /steel|cement|metal|mining|oil|gas|auto|construction|machinery|chemical|airline|shipping|textile|paper|aluminum|copper|coal|building|real estate/i;
-const DEFENSIVE_SECTORS = new Set(['utilities', 'consumer defensive']);
-
 export function classifyStock(input: {
   sector: string | null;
   industry: string | null;
@@ -121,19 +120,33 @@ export function classifyStock(input: {
   if (CYCLICAL_SECTORS.has(sectorLower) || CYCLICAL_INDUSTRY_PATTERN.test(industryLower)) {
     return { type: 'cyclical', sector, industry, known, basis: `Yahoo sector/industry "${label}" is cyclical, so EBITDA and P/B methods are used.` };
   }
-  const recentYears = [...input.years].sort((a, b) => a.date.getTime() - b.date.getTime()).slice(-VALUATION_CONFIG.limits.normalisedFcfYears);
-  const dividendYears = recentYears.filter((year) => year.dividendPerShare != null && year.dividendPerShare > 0).length;
-  const dividendYield = input.dividendYield;
-  const highStableDividend = dividendYield != null
-    && dividendYield >= VALUATION_CONFIG.classification.minDividendYield
-    && dividendYears >= VALUATION_CONFIG.classification.minDividendYears;
-  if (DEFENSIVE_SECTORS.has(sectorLower) || highStableDividend) {
-    const reason = DEFENSIVE_SECTORS.has(sectorLower)
-      ? `Yahoo sector/industry "${label}" is defensive`
-      : `dividend yield ${pct(dividendYield!)} with dividends in ${dividendYears} of the last ${recentYears.length} years`;
-    return { type: 'dividend-stable', sector, industry, known, basis: `${reason}, so dividend discount, peer P/E and DCF methods are used.` };
+  // Dividend-stable needs proof from the statements: dividends in each of the
+  // last 5 years and a payout ratio of at least 40% of latest profit.
+  const sortedYears = [...input.years].sort((a, b) => a.date.getTime() - b.date.getTime());
+  const lastYears = sortedYears.slice(-VALUATION_CONFIG.classification.minDividendYears);
+  const dividendsInAllYears = lastYears.length === VALUATION_CONFIG.classification.minDividendYears
+    && lastYears.every((year) => year.dividendPerShare != null && year.dividendPerShare > 0);
+  const latestYear = sortedYears.at(-1) ?? null;
+  const latestEps = latestYear?.shares != null && latestYear.shares > 0 && latestYear.netIncome != null && latestYear.netIncome > 0
+    ? latestYear.netIncome / latestYear.shares : null;
+  const payoutRatio = latestEps != null && latestYear?.dividendPerShare != null && latestYear.dividendPerShare > 0
+    ? latestYear.dividendPerShare / latestEps : null;
+  const stableDividend = dividendsInAllYears && payoutRatio != null && payoutRatio >= VALUATION_CONFIG.classification.minPayoutRatio;
+  if (stableDividend) {
+    return {
+      type: 'dividend-stable',
+      sector,
+      industry,
+      known,
+      basis: `Dividends were paid in each of the last ${VALUATION_CONFIG.classification.minDividendYears} years and the payout ratio is ${pct(payoutRatio!)} of profit, so dividend discount, peer P/E and DCF methods are used.`,
+    };
   }
-  return { type: 'general', sector, industry, known, basis: `Yahoo sector/industry "${label}" is neither financial, defensive dividend-paying nor cyclical, so general methods are used.` };
+  const dividendReason = lastYears.length < VALUATION_CONFIG.classification.minDividendYears
+    ? `dividend data for each of the last ${VALUATION_CONFIG.classification.minDividendYears} years is not available (only ${lastYears.length} annual statements)`
+    : dividendsInAllYears
+      ? `payout ratio ${payoutRatio != null ? pct(payoutRatio) : 'missing'} is below ${pct(VALUATION_CONFIG.classification.minPayoutRatio)}`
+      : `dividends were not paid in each of the last ${VALUATION_CONFIG.classification.minDividendYears} years`;
+  return { type: 'general', sector, industry, known, basis: `Yahoo sector/industry "${label}" is neither financial nor cyclical, and ${dividendReason}, so general methods are used.` };
 }
 
 // ---------------------------------------------------------------------------
@@ -147,6 +160,8 @@ export interface PeerMultiples {
   evEbitda: PeerPercentiles | null;
   industry: string | null;
   sector: string | null;
+  industryCount: number;
+  sectorCount: number;
 }
 
 export function filterPeerMultiples(values: number[], bounds: { min: number; max: number }): number[] {
@@ -187,7 +202,7 @@ interface PeerCandidate {
 }
 
 async function loadPeerMultiples(stock: Pick<IStock, 'symbol' | 'exchange'>, classification: StockClassification): Promise<PeerMultiples> {
-  const empty: PeerMultiples = { pe: null, pb: null, evEbitda: null, industry: classification.industry, sector: classification.sector };
+  const empty: PeerMultiples = { pe: null, pb: null, evEbitda: null, industry: classification.industry, sector: classification.sector, industryCount: 0, sectorCount: 0 };
   if (!classification.industry && !classification.sector) return empty;
   const entries = await MarketDataCache.find({
     kind: { $in: ['QUOTE', 'FUNDAMENTALS', 'ADVANCED'] },
@@ -247,7 +262,15 @@ async function loadPeerMultiples(stock: Pick<IStock, 'symbol' | 'exchange'>, cla
     sameSector.map((peer) => peer[key]),
     bounds[key],
   );
-  return { pe: metric('pe'), pb: metric('pb'), evEbitda: metric('evEbitda'), industry: classification.industry, sector: classification.sector };
+  return {
+    pe: metric('pe'),
+    pb: metric('pb'),
+    evEbitda: metric('evEbitda'),
+    industry: classification.industry,
+    sector: classification.sector,
+    industryCount: sameIndustry.length,
+    sectorCount: sameSector.length,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -274,8 +297,11 @@ function trailingCagr(
   return { rate, basis: `${label} CAGR of ${pct(rate)} over ${span.toFixed(1)} years from annual statements` };
 }
 
-export function growthEstimate(years: ValuationYear[]) {
-  return trailingCagr(years, (year) => year.freeCashFlow, 'Free cash flow', VALUATION_CONFIG.limits.normalisedFcfYears)
+export function growthEstimate(years: ValuationYear[], options: { allowFreeCashFlow?: boolean } = {}) {
+  const freeCashFlowGrowth = options.allowFreeCashFlow === false
+    ? null
+    : trailingCagr(years, (year) => year.freeCashFlow, 'Free cash flow', VALUATION_CONFIG.limits.normalisedFcfYears);
+  return freeCashFlowGrowth
     ?? trailingCagr(years, (year) => year.netIncome, 'Net income', VALUATION_CONFIG.limits.normalisedFcfYears);
 }
 
@@ -346,40 +372,69 @@ function dcfScenarios(input: {
   };
 }
 
-function justifiedPbValue(roe: number | null, growth: number | null, costOfEquity: number, bookValuePerShare: number | null) {
-  if (roe == null || roe <= 0 || bookValuePerShare == null || bookValuePerShare <= 0 || growth == null) return null;
-  if (costOfEquity <= growth + MIN_DISCOUNT_TERMINAL_GAP) return null;
-  const pb = (roe - growth) / (costOfEquity - growth);
-  return pb > 0 ? pb * bookValuePerShare : null;
+function justifiedPbNote(roe: number | null, growth: number | null, costOfEquity: number, bookValuePerShare: number | null): string | null {
+  if (roe == null || roe <= 0) return 'Needs positive return on equity.';
+  if (bookValuePerShare == null || bookValuePerShare <= 0) return 'Needs positive book value per share.';
+  if (growth == null) return 'Needs a long-term growth assumption.';
+  if (costOfEquity <= growth + MIN_DISCOUNT_TERMINAL_GAP) return `The cost of equity (${pct(costOfEquity)}) is too close to growth (${pct(growth)}).`;
+  if (roe <= growth) return 'Growth is at or above return on equity, so justified P/B is not positive.';
+  return null;
 }
 
-function justifiedPbScenarios(roe: number | null, growth: number | null, costOfEquity: number, bookValuePerShare: number | null) {
+function justifiedPbValue(roe: number | null, growth: number | null, costOfEquity: number, bookValuePerShare: number | null) {
+  if (justifiedPbNote(roe, growth, costOfEquity, bookValuePerShare) != null) return null;
+  const pb = (roe! - growth!) / (costOfEquity - growth!);
+  return pb > 0 ? pb * bookValuePerShare! : null;
+}
+
+function justifiedPbScenarios(roe: number | null, growth: number | null, costOfEquity: number, bookValuePerShare: number | null, growthPoints: number) {
   if (growth == null) return { bear: null, base: null, bull: null };
-  const gp = VALUATION_CONFIG.sensitivity.growthPoints;
   const dp = VALUATION_CONFIG.sensitivity.discountPoints;
   return {
-    bear: justifiedPbValue(roe, growth - gp, costOfEquity + dp, bookValuePerShare),
+    bear: justifiedPbValue(roe, growth - growthPoints, costOfEquity + dp, bookValuePerShare),
     base: justifiedPbValue(roe, growth, costOfEquity, bookValuePerShare),
-    bull: justifiedPbValue(roe, growth + gp, costOfEquity - dp, bookValuePerShare),
+    bull: justifiedPbValue(roe, growth + growthPoints, costOfEquity - dp, bookValuePerShare),
   };
+}
+
+function dividendDiscountNote(dividendPerShare: number | null, growth: number | null, costOfEquity: number): string | null {
+  if (dividendPerShare == null || dividendPerShare <= 0) return 'Needs positive dividend per share from the annual statements.';
+  if (growth == null) return 'Needs a long-term growth assumption.';
+  if (costOfEquity <= growth + MIN_DISCOUNT_TERMINAL_GAP) return `The cost of equity (${pct(costOfEquity)}) is too close to growth (${pct(growth)}).`;
+  return null;
 }
 
 function dividendDiscountValue(dividendPerShare: number | null, growth: number | null, costOfEquity: number) {
-  if (dividendPerShare == null || dividendPerShare <= 0 || growth == null) return null;
-  if (costOfEquity <= growth + MIN_DISCOUNT_TERMINAL_GAP) return null;
-  const value = dividendPerShare * (1 + growth) / (costOfEquity - growth);
+  if (dividendDiscountNote(dividendPerShare, growth, costOfEquity) != null) return null;
+  const value = dividendPerShare! * (1 + growth!) / (costOfEquity - growth!);
   return value > 0 ? value : null;
 }
 
-function dividendDiscountScenarios(dividendPerShare: number | null, growth: number | null, costOfEquity: number) {
+function dividendDiscountScenarios(dividendPerShare: number | null, growth: number | null, costOfEquity: number, growthPoints: number) {
   if (growth == null) return { bear: null, base: null, bull: null };
-  const gp = VALUATION_CONFIG.sensitivity.growthPoints;
   const dp = VALUATION_CONFIG.sensitivity.discountPoints;
   return {
-    bear: dividendDiscountValue(dividendPerShare, growth - gp, costOfEquity + dp),
+    bear: dividendDiscountValue(dividendPerShare, growth - growthPoints, costOfEquity + dp),
     base: dividendDiscountValue(dividendPerShare, growth, costOfEquity),
-    bull: dividendDiscountValue(dividendPerShare, growth + gp, costOfEquity - dp),
+    bull: dividendDiscountValue(dividendPerShare, growth + growthPoints, costOfEquity - dp),
   };
+}
+
+function dcfScenarioFailure(input: {
+  freeCashFlow: number | null;
+  growth: number | null;
+  discountRate: number;
+  terminalGrowth: number;
+  cash: number | null;
+  debt: number | null;
+  shares: number | null;
+}): string | null {
+  if (input.freeCashFlow == null || input.freeCashFlow <= 0) return 'Normalised free cash flow is negative or missing.';
+  if (input.growth == null) return 'Growth is missing.';
+  if (input.shares == null || input.shares <= 0 || input.debt == null || input.cash == null) return 'Share count, total debt or cash is missing.';
+  const terminalGrowth = Math.min(input.terminalGrowth, input.discountRate - MIN_DISCOUNT_TERMINAL_GAP);
+  if (input.discountRate <= terminalGrowth + MIN_DISCOUNT_TERMINAL_GAP) return 'The scenario discount rate is too close to terminal growth.';
+  return 'Debt is higher than the estimated business value in this case.';
 }
 
 function evEbitdaValue(ebitda: number | null, multiple: number, debt: number | null, cash: number | null, shares: number | null) {
@@ -395,6 +450,13 @@ function evEbitdaScenarios(ebitda: number | null, peer: PeerPercentiles | null, 
     base: evEbitdaValue(ebitda, peer.p50, debt, cash, shares),
     bull: evEbitdaValue(ebitda, peer.p75, debt, cash, shares),
   };
+}
+
+function evEbitdaScenarioNote(ebitda: number | null, multiple: number, debt: number | null, cash: number | null, shares: number | null): string | null {
+  if (ebitda == null || ebitda <= 0) return 'EBITDA is negative or missing.';
+  if (debt == null || cash == null || shares == null || shares <= 0) return 'Share count, total debt or cash is missing.';
+  const equity = ebitda * multiple - debt + cash;
+  return equity > 0 ? null : `Debt is higher than the estimated business value at the ${multiple.toFixed(1)}x multiple.`;
 }
 
 function buildGrahamGrowth(eps: number | null, growth: number | null, growthBasis: string | null, aaaBondYield: number) {
@@ -423,10 +485,20 @@ export interface ValuationMethod {
   fairValue: number | null;
   bearValue: number | null;
   bullValue: number | null;
+  bearNote: string | null;
+  bullNote: string | null;
   description: string;
   note: string | null;
   referenceOnly: boolean;
   weight?: number;
+}
+
+export interface PeerCoverage {
+  industryCachedPeers: number;
+  sectorCachedPeers: number;
+  pe: { usable: number; level: 'industry' | 'sector' } | null;
+  pb: { usable: number; level: 'industry' | 'sector' } | null;
+  evEbitda: { usable: number; level: 'industry' | 'sector' } | null;
 }
 
 export type ConfidenceLevel = 'HIGH' | 'MEDIUM' | 'LOW';
@@ -452,6 +524,7 @@ export interface ValuationInputs {
   discountRate: number;
   discountRateBasis: string;
   terminalGrowth: number;
+  longTermGrowth: number;
   peerSample: { pe: PeerPercentiles | null; pb: PeerPercentiles | null; evEbitda: PeerPercentiles | null };
 }
 
@@ -460,8 +533,10 @@ export interface ValuationSummary {
   fairValueHigh: number | null;
   fairValueMedian: number | null; // kept for compatibility; equals the base value
   bearValue: number | null;
+  bearNote: string | null;
   baseValue: number | null;
   bullValue: number | null;
+  bullNote: string | null;
   marginOfSafetyPercent: number;
   buyBelowPrice: number | null;
   upsidePercent: number | null;
@@ -503,6 +578,7 @@ export interface ValuationComputeResult {
   summary: ValuationSummary;
   reverseDcf: ReverseDcfResult;
   inputs: ValuationInputs;
+  peerCoverage: PeerCoverage;
   notes: string[];
   unavailable: boolean;
 }
@@ -618,14 +694,15 @@ export function assessConfidence(input: {
     lowerTo('MEDIUM');
     reasons.push('The latest annual statement date is missing, so data age is unknown.');
   } else {
-    const ageYears = (input.now.getTime() - input.latestStatementDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
-    if (ageYears <= cfg.maxAgeHighYears) reasons.push(`Latest annual statement is ${ageYears.toFixed(1)} years old.`);
-    else if (ageYears <= cfg.maxAgeMediumYears) {
+    const ageMonths = (input.now.getTime() - input.latestStatementDate.getTime()) / (30.4375 * 24 * 60 * 60 * 1000);
+    if (ageMonths < cfg.maxAgeHighMonths) {
+      reasons.push(`Latest annual statement is ${ageMonths.toFixed(1)} months old, under ${cfg.maxAgeHighMonths} months.`);
+    } else if (ageMonths <= cfg.maxAgeLowMonths) {
       lowerTo('MEDIUM');
-      reasons.push(`Latest annual statement is ${ageYears.toFixed(1)} years old.`);
+      reasons.push(`Latest annual statement is ${ageMonths.toFixed(1)} months old, between ${cfg.maxAgeHighMonths} and ${cfg.maxAgeLowMonths} months.`);
     } else {
       lowerTo('LOW');
-      reasons.push(`Latest annual statement is ${ageYears.toFixed(1)} years old.`);
+      reasons.push(`Latest annual statement is ${ageMonths.toFixed(1)} months old, over ${cfg.maxAgeLowMonths} months.`);
     }
   }
   if (input.missingInputs.length > 0) {
@@ -673,9 +750,12 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
   const peerPb = input.peers?.pb ?? null;
   const peerEv = input.peers?.evEbitda ?? null;
   const terminalGrowth = Math.min(cfg.rates.terminalGrowth, input.discountRate - gap);
+  const longTermGrowth = cfg.rates.longTermGrowth;
   const aaaBondYield = input.aaaBondYield ?? DEFAULT_AAA_BOND_YIELD;
   const dp = cfg.sensitivity.discountPoints;
   const gp = cfg.sensitivity.growthPoints;
+  const longTermGrowthPoints = cfg.sensitivity.longTermGrowthPoints;
+  const typeWeights = cfg.typeWeights[classification.type] ?? {};
 
   const makeMethod = (
     key: ValuationMethodKey,
@@ -683,18 +763,23 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
     scenario: { bear: number | null; base: number | null; bull: number | null },
     description: string,
     note: string | null,
+    scenarioNotes: { bear?: string | null; bull?: string | null } = {},
   ): ValuationMethod => {
     const base = scenario.base;
+    const bear = base != null && scenario.bear != null && scenario.bear > 0 ? scenario.bear : null;
+    const bull = base != null && scenario.bull != null && scenario.bull > 0 ? scenario.bull : null;
     return {
       key,
       name,
       fairValue: round2(base),
-      bearValue: base != null ? round2(scenario.bear ?? base) : null,
-      bullValue: base != null ? round2(scenario.bull ?? base) : null,
+      bearValue: round2(bear),
+      bullValue: round2(bull),
+      bearNote: base != null && bear == null ? (scenarioNotes.bear ?? 'Bear case could not be calculated with these inputs.') : null,
+      bullNote: base != null && bull == null ? (scenarioNotes.bull ?? 'Bull case could not be calculated with these inputs.') : null,
       description,
       note: base == null ? (note ?? 'Not available.') : null,
       referenceOnly: false,
-      weight: cfg.methodWeights[key],
+      weight: typeWeights[key],
     };
   };
 
@@ -708,6 +793,8 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       fairValue: round2(grahamNumber),
       bearValue: null,
       bullValue: null,
+      bearNote: null,
+      bullNote: null,
       description: 'Square root of (22.5 x EPS x book value per share). Reference only; excluded from the base value.',
       note: grahamNumber == null ? 'Needs positive EPS and positive book value per share.' : null,
       referenceOnly: true,
@@ -719,6 +806,8 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       fairValue: grahamGrowth.fairValue,
       bearValue: null,
       bullValue: null,
+      bearNote: null,
+      bullNote: null,
       description: grahamGrowth.description.replace(' Reference only.', ''),
       note: grahamGrowth.note,
       referenceOnly: true,
@@ -726,19 +815,18 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
   };
 
   if (classification.type === 'financial') {
-    const justifiedNote = roe == null || roe <= 0 ? 'Needs positive return on equity.'
-      : bvps == null || bvps <= 0 ? 'Needs positive book value per share.'
-        : growth == null ? 'Needs a 3-5 year growth estimate.'
-          : input.costOfEquity <= growth + gap ? `The cost of equity (${pct(input.costOfEquity)}) is too close to growth (${pct(growth)}).`
-            : roe <= growth ? 'Growth is at or above return on equity, so justified P/B is not positive.'
-              : null;
-    const justifiedScenarios = justifiedPbScenarios(roe, growth, input.costOfEquity, bvps);
+    const justifiedNote = justifiedPbNote(roe, longTermGrowth, input.costOfEquity, bvps);
+    const justifiedScenarios = justifiedPbScenarios(roe, longTermGrowth, input.costOfEquity, bvps, longTermGrowthPoints);
     methods.push(makeMethod(
       'JUSTIFIED_PB',
       'Justified P/B',
       justifiedScenarios,
-      `Justified P/B = (ROE ${roe != null ? pct(roe) : 'missing'} - g ${growth != null ? pct(growth) : 'missing'}) / (cost of equity ${pct(input.costOfEquity)} - g ${growth != null ? pct(growth) : 'missing'}) x book value per share ${bvps != null ? bvps.toFixed(2) : 'missing'}. Growth estimate: ${growthBasis ?? 'missing'}. Bear and bull vary growth by +/-${(gp * 100).toFixed(0)} points and cost of equity by +/-${(dp * 100).toFixed(0)} point.`,
+      `Justified P/B = (ROE ${roe != null ? pct(roe) : 'missing'} - g ${pct(longTermGrowth)}) / (cost of equity ${pct(input.costOfEquity)} - g ${pct(longTermGrowth)}) x book value per share ${bvps != null ? bvps.toFixed(2) : 'missing'}. Long-term growth g = ${pct(longTermGrowth)} from config as of ${cfg.asOf}; it is not the 5-year CAGR. Bear and bull vary long-term growth by +/-${(longTermGrowthPoints * 100).toFixed(0)} point and cost of equity by +/-${(dp * 100).toFixed(0)} point.`,
       justifiedNote,
+      {
+        bear: justifiedPbNote(roe, longTermGrowth - longTermGrowthPoints, input.costOfEquity + dp, bvps),
+        bull: justifiedPbNote(roe, longTermGrowth + longTermGrowthPoints, input.costOfEquity - dp, bvps),
+      },
     ));
     const pbNote = peerPb == null ? `Needs at least ${minPeers} comparable peers with positive P/B in the same industry, or else the same sector.`
       : bvps == null || bvps <= 0 ? 'Needs positive book value per share.'
@@ -753,16 +841,17 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       pbNote,
     ));
   } else if (classification.type === 'dividend-stable') {
-    const ddmNote = input.dividendPerShare == null || input.dividendPerShare <= 0 ? 'Needs positive dividend per share from the annual statements.'
-      : growth == null ? 'Needs a 3-5 year growth estimate.'
-        : input.costOfEquity <= growth + gap ? `The cost of equity (${pct(input.costOfEquity)}) is too close to growth (${pct(growth)}).`
-          : null;
+    const ddmNote = dividendDiscountNote(input.dividendPerShare, longTermGrowth, input.costOfEquity);
     methods.push(makeMethod(
       'DDM',
       'Dividend Discount Model',
-      dividendDiscountScenarios(input.dividendPerShare, growth, input.costOfEquity),
-      `Dividend per share ${input.dividendPerShare != null ? input.dividendPerShare.toFixed(2) : 'missing'} x (1 + g) / (cost of equity ${pct(input.costOfEquity)} - g). Growth g = ${growth != null ? pct(growth) : 'missing'} (${growthBasis ?? 'missing'}). Bear and bull vary growth by +/-${(gp * 100).toFixed(0)} points and cost of equity by +/-${(dp * 100).toFixed(0)} point.`,
+      dividendDiscountScenarios(input.dividendPerShare, longTermGrowth, input.costOfEquity, longTermGrowthPoints),
+      `Dividend per share ${input.dividendPerShare != null ? input.dividendPerShare.toFixed(2) : 'missing'} x (1 + g) / (cost of equity ${pct(input.costOfEquity)} - g). Long-term growth g = ${pct(longTermGrowth)} from config as of ${cfg.asOf}; it is not the 5-year CAGR. Bear and bull vary long-term growth by +/-${(longTermGrowthPoints * 100).toFixed(0)} point and cost of equity by +/-${(dp * 100).toFixed(0)} point.`,
       ddmNote,
+      {
+        bear: dividendDiscountNote(input.dividendPerShare, longTermGrowth - longTermGrowthPoints, input.costOfEquity + dp),
+        bull: dividendDiscountNote(input.dividendPerShare, longTermGrowth + longTermGrowthPoints, input.costOfEquity - dp),
+      },
     ));
     const peNote = peerPe == null ? `Needs at least ${minPeers} comparable peers with positive P/E in the same industry, or else the same sector.`
       : eps == null ? 'Needs trailing 12-month earnings per share.'
@@ -792,6 +881,10 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       dcfScen,
       `5-year free cash flow model on ${fcfNormalised ? `normalised FCF ${fcfNormalised.value.toFixed(0)} (${fcfNormalised.basis})` : 'missing normalised FCF'} at ${growth != null ? pct(growth) : 'missing'} growth (${growthBasis ?? 'missing'}), discounted at ${input.discountRateBasis}, terminal growth ${pct(Math.max(0, terminalGrowth))}, plus cash minus debt, divided by shares. Bear and bull vary growth by +/-${(gp * 100).toFixed(0)} points and discount rate by +/-${(dp * 100).toFixed(0)} point.`,
       dcfScen.base == null && dcfNote == null ? 'Debt is higher than the estimated business value, so no positive value per share remains.' : dcfNote,
+      growth != null ? {
+        bear: dcfScenarioFailure({ freeCashFlow: fcfNormalised?.value ?? null, growth: growth - gp, discountRate: input.discountRate + dp, terminalGrowth, cash, debt, shares }),
+        bull: dcfScenarioFailure({ freeCashFlow: fcfNormalised?.value ?? null, growth: growth + gp, discountRate: input.discountRate - dp, terminalGrowth, cash, debt, shares }),
+      } : {},
     ));
     addGrahamReference();
   } else if (classification.type === 'cyclical') {
@@ -807,6 +900,10 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       evScen,
       `5-year average EBITDA ${avgEbitda ? `${avgEbitda.value.toFixed(0)} (${avgEbitda.basis})` : 'missing'} x peer EV/EBITDA (${peerEv ? `${peerEv.level} median ${peerEv.p50.toFixed(1)}x from ${peerEv.count} peers; 25th-75th percentile ${peerEv.p25.toFixed(1)}x-${peerEv.p75.toFixed(1)}x` : 'missing'}), minus total debt plus cash, divided by shares.`,
       evScen.base == null && evNote == null ? 'Debt is higher than the estimated business value, so no positive value per share remains.' : evNote,
+      peerEv ? {
+        bear: evEbitdaScenarioNote(avgEbitda?.value ?? null, peerEv.p25, debt, cash, shares),
+        bull: evEbitdaScenarioNote(avgEbitda?.value ?? null, peerEv.p75, debt, cash, shares),
+      } : {},
     ));
     const pbNote = peerPb == null ? `Needs at least ${minPeers} comparable peers with positive P/B in the same industry, or else the same sector.`
       : bvps == null || bvps <= 0 ? 'Needs positive book value per share.'
@@ -837,6 +934,10 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       dcfScen,
       `5-year free cash flow model on ${fcfNormalised ? `normalised FCF ${fcfNormalised.value.toFixed(0)} (${fcfNormalised.basis})` : 'missing normalised FCF'} at ${growth != null ? pct(growth) : 'missing'} growth (${growthBasis ?? 'missing'}), discounted at ${input.discountRateBasis}, terminal growth ${pct(Math.max(0, terminalGrowth))}, plus cash minus debt, divided by shares. Bear and bull vary growth by +/-${(gp * 100).toFixed(0)} points and discount rate by +/-${(dp * 100).toFixed(0)} point.`,
       dcfScen.base == null && dcfNote == null ? 'Debt is higher than the estimated business value, so no positive value per share remains.' : dcfNote,
+      growth != null ? {
+        bear: dcfScenarioFailure({ freeCashFlow: fcfNormalised?.value ?? null, growth: growth - gp, discountRate: input.discountRate + dp, terminalGrowth, cash, debt, shares }),
+        bull: dcfScenarioFailure({ freeCashFlow: fcfNormalised?.value ?? null, growth: growth + gp, discountRate: input.discountRate - dp, terminalGrowth, cash, debt, shares }),
+      } : {},
     ));
     const peNote = peerPe == null ? `Needs at least ${minPeers} comparable peers with positive P/E in the same industry, or else the same sector.`
       : eps == null ? 'Needs trailing 12-month earnings per share.'
@@ -863,25 +964,48 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       evScen,
       `Latest EBITDA ${latestEbitda != null ? latestEbitda.toFixed(0) : 'missing'} x peer EV/EBITDA (${peerEv ? `${peerEv.level} median ${peerEv.p50.toFixed(1)}x from ${peerEv.count} peers; 25th-75th percentile ${peerEv.p25.toFixed(1)}x-${peerEv.p75.toFixed(1)}x` : 'missing'}), minus total debt plus cash, divided by shares.`,
       evScen.base == null && evNote == null ? 'Debt is higher than the estimated business value, so no positive value per share remains.' : evNote,
+      peerEv ? {
+        bear: evEbitdaScenarioNote(latestEbitda, peerEv.p25, debt, cash, shares),
+        bull: evEbitdaScenarioNote(latestEbitda, peerEv.p75, debt, cash, shares),
+      } : {},
     ));
     addGrahamReference();
   }
 
   const applicable = methods.filter((method) => !method.referenceOnly && method.fairValue != null && method.fairValue > 0);
   let weightSum = 0;
-  let bearSum = 0;
   let baseSum = 0;
+  let bearSum = 0;
   let bullSum = 0;
+  const bearMissing: ValuationMethod[] = [];
+  const bullMissing: ValuationMethod[] = [];
   for (const method of applicable) {
-    const weight = cfg.methodWeights[method.key] ?? 1;
+    const weight = typeWeights[method.key] ?? 1;
     weightSum += weight;
-    bearSum += weight * (method.bearValue ?? method.fairValue!);
     baseSum += weight * method.fairValue!;
-    bullSum += weight * (method.bullValue ?? method.fairValue!);
+    if (method.bearValue != null) bearSum += weight * method.bearValue;
+    else bearMissing.push(method);
+    if (method.bullValue != null) bullSum += weight * method.bullValue;
+    else bullMissing.push(method);
   }
   const baseValue = weightSum > 0 ? baseSum / weightSum : null;
-  const bearValue = weightSum > 0 ? bearSum / weightSum : null;
-  const bullValue = weightSum > 0 ? bullSum / weightSum : null;
+  // Never copy the base value into a missing case. The summary case is null
+  // when any applicable method cannot produce that case.
+  const bearValue = weightSum > 0 && applicable.length > 0 && bearMissing.length === 0 ? bearSum / weightSum : null;
+  const bullValue = weightSum > 0 && applicable.length > 0 && bullMissing.length === 0 ? bullSum / weightSum : null;
+  const bearNote = bearMissing.length > 0
+    ? `Bear case is not available: ${bearMissing.map((method) => `${method.name} (${method.bearNote ?? 'could not be calculated'})`).join('; ')}.`
+    : null;
+  const bullNote = bullMissing.length > 0
+    ? `Bull case is not available: ${bullMissing.map((method) => `${method.name} (${method.bullNote ?? 'could not be calculated'})`).join('; ')}.`
+    : null;
+  const peerCoverage: PeerCoverage = {
+    industryCachedPeers: input.peers?.industryCount ?? 0,
+    sectorCachedPeers: input.peers?.sectorCount ?? 0,
+    pe: peerPe ? { usable: peerPe.count, level: peerPe.level } : null,
+    pb: peerPb ? { usable: peerPb.count, level: peerPb.level } : null,
+    evEbitda: peerEv ? { usable: peerEv.count, level: peerEv.level } : null,
+  };
   const applicableValues = applicable.map((method) => method.fairValue!);
   const price = input.currentPrice;
   const upsidePercent = baseValue != null && price != null && price > 0 ? (baseValue - price) / price * 100 : null;
@@ -941,11 +1065,16 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
     notes.push('Graham Number and Graham Growth are shown for reference only and are excluded from the bear, base and bull values.');
   }
   if (applicable.length > 0) {
-    notes.push(`Base value is a weighted average of the applicable methods with weights ${applicable.map((method) => `${method.name} ${(cfg.methodWeights[method.key] ?? 1).toFixed(2)}`).join(', ')}.`);
+    notes.push(`Base value is a weighted average of the applicable methods with ${classification.type} weights: ${applicable.map((method) => `${method.name} ${typeWeights[method.key] ?? 1}/${weightSum}`).join(', ')}.`);
+  }
+  if (classification.type === 'financial' || classification.type === 'dividend-stable') {
+    notes.push(`Justified P/B and the dividend discount model use the config long-term growth of ${pct(longTermGrowth)} as of ${cfg.asOf}, varied by +/-${(longTermGrowthPoints * 100).toFixed(0)} point. They do not use the 5-year CAGR.`);
   }
   if (classification.type === 'financial') {
-    notes.push('Financial stocks use justified P/B and peer P/B. DCF, EV/EBITDA and Graham methods are excluded because deposits and loans distort cash flow and debt.');
+    notes.push('Financial stocks use justified P/B and peer P/B. DCF, EV/EBITDA and Graham methods are excluded because deposits and loans distort cash flow and debt. Free cash flow growth is never used for financial stocks.');
   }
+  if (bearNote) notes.push(bearNote);
+  if (bullNote) notes.push(bullNote);
   if (peerFallbackUsed) notes.push('At least one peer multiple fell back to the sector because the same industry had fewer than 5 usable peers.');
   if (applicable.length === 0) notes.push('Not enough data: no applicable valuation method returned a value for this stock.');
   notes.push('Confidence uses the number of applicable methods, the spread between methods, the age of the latest annual statement, missing inputs and peer sample size.');
@@ -960,8 +1089,10 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       fairValueHigh: round2(applicableValues.length ? Math.max(...applicableValues) : null),
       fairValueMedian: round2(baseValue),
       bearValue: round2(bearValue),
+      bearNote,
       baseValue: round2(baseValue),
       bullValue: round2(bullValue),
+      bullNote,
       marginOfSafetyPercent: DEFAULT_MARGIN_OF_SAFETY,
       buyBelowPrice: round2(buyBelowPrice),
       upsidePercent: upsidePercent == null ? null : round2(upsidePercent),
@@ -970,11 +1101,12 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       confidenceReasons: confidence.reasons,
       status: applicable.length > 0 ? 'OK' : 'NOT_ENOUGH_DATA',
       weighting: applicable.map((method) => {
-        const weight = cfg.methodWeights[method.key] ?? 1;
+        const weight = typeWeights[method.key] ?? 1;
         return { key: method.key, name: method.name, weight, weightShare: weightSum > 0 ? weight / weightSum : 0 };
       }),
     },
     reverseDcf,
+    peerCoverage,
     inputs: {
       trailingEps: eps,
       trailingEpsSource: epsSource,
@@ -994,6 +1126,7 @@ export function computeValuation(input: ValuationComputeInput): ValuationCompute
       discountRate: input.discountRate,
       discountRateBasis: input.discountRateBasis,
       terminalGrowth: Math.max(0, terminalGrowth),
+      longTermGrowth,
       peerSample: { pe: peerPe, pb: peerPb, evEbitda: peerEv },
     },
     notes,
@@ -1007,7 +1140,7 @@ interface ValuationBase extends Record<string, unknown> {
   methods: ValuationMethod[];
   summary: ValuationSummary;
   inputs?: ValuationInputs;
-  assumptions?: ValuationAssumptions & { asOf: string; riskFreeRate: number; equityRiskPremium: number; terminalGrowth: number };
+  assumptions?: ValuationAssumptions & { asOf: string; riskFreeRate: number; equityRiskPremium: number; terminalGrowth: number; longTermGrowth: number };
   classification?: StockClassification;
   reverseDcf?: ReverseDcfResult;
   notes: string[];
@@ -1044,6 +1177,7 @@ function withAssumptions<T extends ValuationBase>(base: T, assumptions: Valuatio
       riskFreeRate: DEFAULT_RISK_FREE_RATE,
       equityRiskPremium: DEFAULT_EQUITY_RISK_PREMIUM,
       terminalGrowth: DEFAULT_TERMINAL_GROWTH,
+      longTermGrowth: DEFAULT_LONG_TERM_GROWTH,
     },
   } as T;
 }
@@ -1079,7 +1213,8 @@ async function loadBaseValuation(stock: Pick<IStock, 'symbol' | 'exchange'>) {
     const statementRoe = latest?.equity != null && latest.equity > 0 && latest.netIncome != null ? latest.netIncome / latest.equity : null;
     const roe = core.quality.returnOnEquity ?? statementRoe;
 
-    const growthRaw = growthEstimate(years)
+    // Financial stocks never use free cash flow growth.
+    const growthRaw = growthEstimate(years, { allowFreeCashFlow: classification.type !== 'financial' })
       ?? (core.screening.earningsGrowth != null ? { rate: core.screening.earningsGrowth, basis: `latest annual earnings growth of ${pct(core.screening.earningsGrowth)}` } : null);
 
     const statementDividend = [...years].reverse().find((year) => year.dividendPerShare != null && year.dividendPerShare > 0)?.dividendPerShare ?? null;
@@ -1153,6 +1288,7 @@ async function loadBaseValuation(stock: Pick<IStock, 'symbol' | 'exchange'>) {
         riskFreeRate: DEFAULT_RISK_FREE_RATE,
         equityRiskPremium: DEFAULT_EQUITY_RISK_PREMIUM,
         terminalGrowth: DEFAULT_TERMINAL_GROWTH,
+        longTermGrowth: DEFAULT_LONG_TERM_GROWTH,
       },
       guidance: VALUATION_GUIDANCE,
     };

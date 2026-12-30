@@ -6,6 +6,7 @@ export const VALUATION_CONFIG = {
     riskFreeRate: 0.0727, // 10-year G-sec yield
     equityRiskPremium: 0.07,
     terminalGrowth: 0.05,
+    longTermGrowth: 0.05, // used by justified P/B and the dividend discount model
     aaaBondYield: 0.08,
     marginOfSafety: 0.25,
   },
@@ -30,31 +31,30 @@ export const VALUATION_CONFIG = {
   },
   sensitivity: {
     growthPoints: 0.03,
+    longTermGrowthPoints: 0.01,
     discountPoints: 0.01,
   },
   classification: {
-    minDividendYield: 0.03,
-    minDividendYears: 3,
+    minDividendYears: 5,
+    minPayoutRatio: 0.4,
   },
   confidence: {
     maxSpreadHigh: 0.25,
     maxSpreadMedium: 0.5,
     highMethodCount: 3,
     mediumMethodCount: 2,
-    maxAgeHighYears: 1.5,
-    maxAgeMediumYears: 3,
+    maxAgeHighMonths: 15,
+    maxAgeLowMonths: 18,
   },
-  // Weights are normalised over the methods that return a value. The base
-  // value is the weighted average of the method base values.
-  methodWeights: {
-    JUSTIFIED_PB: 0.6,
-    PEER_PB: 0.4,
-    DDM: 0.4,
-    PEER_PE: 0.3,
-    DCF: 0.3,
-    EV_EBITDA_AVG: 0.6,
-    PEER_EV_EBITDA: 0.3,
-  } as Record<string, number>,
+  // Weights per stock type. The base value is the weighted average of the
+  // applicable methods, with the weights normalised over the methods that
+  // return a value.
+  typeWeights: {
+    financial: { JUSTIFIED_PB: 60, PEER_PB: 40 },
+    cyclical: { EV_EBITDA_AVG: 70, PEER_PB: 30 },
+    'dividend-stable': { DDM: 50, PEER_PE: 25, DCF: 25 },
+    general: { DCF: 50, PEER_PE: 25, PEER_EV_EBITDA: 25 },
+  } as Record<string, Record<string, number>>,
 } as const;
 
 export type ValuationConfig = typeof VALUATION_CONFIG;
