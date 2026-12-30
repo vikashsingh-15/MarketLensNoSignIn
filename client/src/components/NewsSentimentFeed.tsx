@@ -10,7 +10,7 @@ const COLLAPSED_COUNT = 6;
 
 export function NewsSentimentFeed({ data }: { data: StockNewsSentiment }) {
   const [expanded, setExpanded] = useState(false);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const visible = expanded ? data.items : data.items.slice(0, COLLAPSED_COUNT);
   const hasMore = data.items.length > COLLAPSED_COUNT;
   return <section className="panel news-sentiment-panel">

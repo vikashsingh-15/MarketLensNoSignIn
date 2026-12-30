@@ -84,7 +84,7 @@ export function StockDetailsPage() {
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
   const [fairValueOpen, setFairValueOpen] = useState(false);
-  const [sections, setSections] = useState<Record<string, boolean>>({ market: true, quality: true, strategy: true, quant: true, advanced: true, rating: true, target: true, broker: true });
+  const [sections, setSections] = useState<Record<string, boolean>>({});
   const toggleSection = (key: string) => setSections((current) => ({ ...current, [key]: !current[key] }));
   const [aaaBondYield, setAaaBondYield] = useState('8');
   const [marginOfSafety, setMarginOfSafety] = useState('25');
