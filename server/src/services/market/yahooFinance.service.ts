@@ -123,7 +123,7 @@ export async function getYahooStockNews(stock: Pick<IStock, 'symbol' | 'companyN
   return [];
 }
 
-type MarketDataModule = 'price' | 'summaryDetail' | 'defaultKeyStatistics' | 'financialData' | 'recommendationTrend' | 'majorHoldersBreakdown' | 'netSharePurchaseActivity' | 'institutionOwnership';
+type MarketDataModule = 'price' | 'summaryDetail' | 'assetProfile' | 'defaultKeyStatistics' | 'financialData' | 'recommendationTrend' | 'majorHoldersBreakdown' | 'netSharePurchaseActivity' | 'institutionOwnership';
 
 async function quoteSummaryWithFallback(stock: Pick<IStock, 'symbol' | 'exchange'>, modules: MarketDataModule[]) {
   if (Date.now() < crumbCooldownUntil) throw crumbRateLimitError();
@@ -152,9 +152,12 @@ async function quoteSummaryWithFallback(stock: Pick<IStock, 'symbol' | 'exchange
 }
 
 async function loadQuoteFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'>) {
-    const { yahooSymbol, result } = await quoteSummaryWithFallback(stock, ['price', 'summaryDetail']);
+    const { yahooSymbol, result } = await quoteSummaryWithFallback(stock, ['price', 'summaryDetail', 'assetProfile']);
     const price = result.price;
     const summary = result.summaryDetail;
+    const profile = result.assetProfile;
+    const sector = typeof profile?.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
+    const industry = typeof profile?.industry === 'string' && profile.industry.trim() ? profile.industry.trim() : null;
     const currentPrice = price?.regularMarketPrice;
     const low = summary?.fiftyTwoWeekLow;
     const high = summary?.fiftyTwoWeekHigh;
@@ -177,6 +180,7 @@ async function loadQuoteFromSummary(stock: Pick<IStock, 'symbol' | 'exchange'>) 
       dayHigh: numberOrNull(dayHigh), dayLow: numberOrNull(dayLow), dayRangePositionPercent,
       volume: numberOrNull(price?.regularMarketVolume), averageVolume: numberOrNull(summary?.averageVolume),
       trailingPE: numberOrNull(summary?.trailingPE), marketCap: numberOrNull(summary?.marketCap ?? price?.marketCap),
+      sector, industry,
       quoteFallback: false,
     };
 }
@@ -286,6 +290,7 @@ async function chartQuoteFallback(stock: Pick<IStock, 'symbol' | 'exchange'>) {
         dayHigh, dayLow, dayRangePositionPercent,
         volume: numberOrNull(meta.regularMarketVolume), averageVolume: null as number | null,
         trailingPE: null as number | null, marketCap: null as number | null,
+        sector: null as string | null, industry: null as string | null,
         quoteFallback: true,
       };
     } catch (error) { lastError = error; }
@@ -516,6 +521,8 @@ export interface ValuationYear {
   interestExpense: number | null;
   pretaxIncome: number | null;
   taxProvision: number | null;
+  ebitda: number | null;
+  dividendPerShare: number | null;
 }
 
 // Annual statement rows converted to INR, used by the fair value estimates.
@@ -551,6 +558,12 @@ export async function loadValuationHistory(stock: Pick<IStock, 'symbol' | 'excha
           interestExpense: money(row.interestExpense),
           pretaxIncome: money(row.pretaxIncome),
           taxProvision: money(row.taxProvision),
+          ebitda: money(row.normalizedEBITDA) ?? money(row.EBITDA) ?? (money(row.EBIT ?? row.operatingIncome) != null && money(row.depreciationAndAmortization ?? row.reconciledDepreciation) != null
+            ? money(row.EBIT ?? row.operatingIncome)! + money(row.depreciationAndAmortization ?? row.reconciledDepreciation)!
+            : null),
+          dividendPerShare: money(row.dividendPerShare) ?? (shares != null && shares > 0 && (money(row.cashDividendsPaid) ?? money(row.commonStockDividendPaid)) != null
+            ? Math.abs((money(row.cashDividendsPaid) ?? money(row.commonStockDividendPaid))!) / shares
+            : null),
         };
         return [year.revenue, year.netIncome, year.freeCashFlow, year.equity].some((value) => value != null) ? year : null;
       }).filter((year): year is ValuationYear => year != null)

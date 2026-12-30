@@ -32,7 +32,9 @@ const compactNumber = (value: number | null | undefined) => hasNumber(value) ? n
 const strategyNames: Record<StrategyKey, string> = { DEFENSIVE_VALUE: 'Defensive Value', GROWTH_AT_VALUE: 'Growth at a Fair Price', ASSET_BARGAIN: 'Asset Bargain', TOTAL_RETURN_VALUE: 'Total Return Value', QUALITY_COMPOUNDER: 'Quality Compounder', CONSISTENT_COMPOUNDER: 'Consistent Compounder' };
 const quantSignalLabels: Record<QuantSignal, string> = { STRONG_BUY: 'Strong Buy', BUY: 'Buy', HOLD: 'Hold', SELL: 'Sell', STRONG_SELL: 'Strong Sell', INSUFFICIENT_DATA: 'Insufficient Data' };
 const strategyGlossaryIds: Record<StrategyKey, MetricGlossaryId> = { DEFENSIVE_VALUE: 'defensiveValue', GROWTH_AT_VALUE: 'growthAtFairPrice', ASSET_BARGAIN: 'assetBargain', TOTAL_RETURN_VALUE: 'totalReturnValue', QUALITY_COMPOUNDER: 'qualityCompounder', CONSISTENT_COMPOUNDER: 'consistentCompounder' };
-const fairValueGlossaryIds: Record<StockValuation['methods'][number]['key'], MetricGlossaryId> = { GRAHAM_NUMBER: 'grahamNumber', GRAHAM_GROWTH: 'grahamGrowthFormula', RELATIVE_PE: 'relativePE', DCF: 'discountedCashFlow' };
+const fairValueGlossaryIds: Record<StockValuation['methods'][number]['key'], MetricGlossaryId> = { JUSTIFIED_PB: 'justifiedPB', PEER_PB: 'peerPB', DDM: 'ddm', PEER_PE: 'peerPE', PEER_EV_EBITDA: 'peerEvEbitda', EV_EBITDA_AVG: 'evEbitdaAverage', DCF: 'discountedCashFlow', GRAHAM_NUMBER: 'grahamNumber', GRAHAM_GROWTH: 'grahamGrowthFormula' };
+const stockTypeLabels: Record<StockValuation['classification']['type'], string> = { financial: 'Financial', 'dividend-stable': 'Dividend-stable', cyclical: 'Cyclical', general: 'General' };
+const peerSampleLabel = (peer: { count: number; level: 'industry' | 'sector' } | null | undefined) => peer ? `${peer.count} ${peer.level} peers` : 'not available';
 const quantEngineGlossaryIds: Record<QuantSignalResult['engines'][number]['key'], MetricGlossaryId> = { MEAN_REVERSION: 'meanReversion', MULTI_FACTOR: 'multiFactorScore', TREND_BREAKOUT: 'trendBreakout', SMART_MONEY: 'smartMoneyFlow', ML_ENSEMBLE: 'adaptiveMlProbability' };
 const quantMetricGlossaryIds: Partial<Record<string, MetricGlossaryId>> = { rsi14: 'rsi14', lowerBand: 'lowerBollingerBand', trailingPE: 'trailingPE', ema20: 'ema20_50', ema50: 'ema20_50', cmf20: 'chaikinMoneyFlow', obvBreakout: 'obv', institutionOwnership: 'institutionalOwnership', probability: 'adaptiveMlProbability', validationAccuracy: 'balancedAccuracy' };
 
@@ -203,7 +205,8 @@ export function StockDetailsPage() {
 
   const currentValuation = valuationSymbol === symbol ? valuation : null;
   const valuationDisplayLoading = valuationLoading || valuationSymbol !== symbol;
-  const fairValueMedian = currentValuation && !currentValuation.unavailable ? currentValuation.summary.fairValueMedian : null;
+  const fairValueBase = currentValuation && !currentValuation.unavailable
+    ? (currentValuation.summary.baseValue ?? currentValuation.summary.fairValueMedian) : null;
   const fairValueUpside = currentValuation && !currentValuation.unavailable ? currentValuation.summary.upsidePercent : null;
 
   if (!data) return <Loading/>;
@@ -230,8 +233,8 @@ export function StockDetailsPage() {
         {marketData && <div className="hero-market-price"><small><MetricTip metric="currentPrice">Market price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)}</span></div>}
         <button type="button" className="hero-fair-value" onClick={openFairValue} aria-label="Open fair value estimates">
           <small>Fair Value</small>
-          {valuationDisplayLoading ? <span className="hero-fair-value-loading"><span className="spinner"/>Loading…</span> : hasNumber(fairValueMedian) ? <>
-            <strong>{marketCurrency(fairValueMedian, currentValuation?.currency)}</strong>
+          {valuationDisplayLoading ? <span className="hero-fair-value-loading"><span className="spinner"/>Loading…</span> : hasNumber(fairValueBase) ? <>
+            <strong>{marketCurrency(fairValueBase, currentValuation?.currency)}</strong>
             {hasNumber(fairValueUpside) && <span className={fairValueUpside >= 0 ? 'buy-text' : 'sell-text'}>{`${fairValueUpside >= 0 ? '+' : ''}${fairValueUpside.toFixed(1)}%`}</span>}
           </> : <strong>{dash}</strong>}
         </button>
@@ -309,11 +312,11 @@ export function StockDetailsPage() {
     <section className="panel fair-value-panel" ref={fairValueRef}>
       <div className="panel-heading fair-value-heading">
         <button type="button" className="panel-toggle" onClick={() => setFairValueOpen((value) => !value)} aria-expanded={fairValueOpen}>
-          <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Four standard formulas using annual statements and the current price · click to {fairValueOpen ? 'close' : 'open'}</p></span>
+          <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Methods chosen by stock type, with bear, base and bull cases · click to {fairValueOpen ? 'close' : 'open'}</p></span>
           <span className="panel-toggle-icon">{fairValueOpen ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
         </button>
         <div className="fair-value-heading-actions">
-          {currentValuation && !currentValuation.unavailable && currentValuation.summary.fairValueMedian != null && <span className="fair-value-peek">Median {marketCurrency(currentValuation.summary.fairValueMedian)}</span>}
+          {currentValuation && !currentValuation.unavailable && fairValueBase != null && <span className="fair-value-peek">Base {marketCurrency(fairValueBase)}</span>}
           <button className="secondary-button" onClick={() => { setFairValueOpen(true); void loadValuation(); }} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button>
         </div>
       </div>
@@ -326,22 +329,45 @@ export function StockDetailsPage() {
         </div>
         {valuationError && <div className="inline-error">{valuationError}</div>}
         {valuationDisplayLoading && !currentValuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
-        {currentValuation?.unavailable && <div className="advanced-placeholder"><p>Fair value estimates need positive earnings and annual statement data. Yahoo Finance did not return enough data for {symbol}. Try again later.</p></div>}
+        {currentValuation?.unavailable && <div className="advanced-placeholder"><p><strong>Not enough data.</strong> No applicable valuation method returned a value for {symbol}. Yahoo Finance did not provide the inputs this stock type needs. Try again later.</p></div>}
         {currentValuation && !currentValuation.unavailable && <>
           <div className="fair-value-summary">
-            <article className="fair-value-card fair-value-card-range"><small>Fair Value Range</small><strong>{currentValuation.summary.fairValueLow != null && currentValuation.summary.fairValueHigh != null ? `${marketCurrency(currentValuation.summary.fairValueLow)} – ${marketCurrency(currentValuation.summary.fairValueHigh)}` : dash}</strong><p>Lowest to highest of {currentValuation.summary.methodCount} available method(s).</p></article>
-            <article className="fair-value-card fair-value-card-median"><small><MetricTip metric="medianFairValue">Fair Value (Median)</MetricTip></small><strong>{marketCurrency(currentValuation.summary.fairValueMedian)}</strong><p>{currentValuation.summary.upsidePercent != null ? `${currentValuation.summary.upsidePercent >= 0 ? '+' : ''}${currentValuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(currentValuation.currentPrice)}` : 'Median of the available methods.'}</p></article>
-            <article className="fair-value-card fair-value-card-buy"><small>Buy Below ({Math.round(currentValuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(currentValuation.summary.buyBelowPrice)}</strong><p>Median fair value minus the margin of safety.</p></article>
+            <article className="fair-value-card fair-value-card-bear"><small>Bear Case</small><strong>{marketCurrency(currentValuation.summary.bearValue)}</strong><p>Growth lower by 3 points and discount rate higher by 1 point, or 25th percentile peer multiples.</p></article>
+            <article className="fair-value-card fair-value-card-median"><small><MetricTip metric="baseFairValue">Fair Value (Base)</MetricTip></small><strong>{marketCurrency(currentValuation.summary.baseValue)}</strong><p>{currentValuation.summary.upsidePercent != null ? `${currentValuation.summary.upsidePercent >= 0 ? '+' : ''}${currentValuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(currentValuation.currentPrice)}` : 'Weighted average of the applicable methods.'} Weighted average of {currentValuation.summary.methodCount} applicable method(s).</p></article>
+            <article className="fair-value-card fair-value-card-bull"><small>Bull Case</small><strong>{marketCurrency(currentValuation.summary.bullValue)}</strong><p>Growth higher by 3 points and discount rate lower by 1 point, or 75th percentile peer multiples.</p></article>
+          </div>
+          <div className="fair-value-meta">
+            <article className={`fair-value-confidence ${currentValuation.summary.confidence.toLowerCase()}`}>
+              <small><MetricTip metric="valuationConfidence">Confidence</MetricTip></small>
+              <strong>{currentValuation.summary.confidence}</strong>
+              <ul>{currentValuation.summary.confidenceReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+            </article>
+            <article className="fair-value-side"><small>Buy Below ({Math.round(currentValuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(currentValuation.summary.buyBelowPrice)}</strong><p>Base fair value minus the margin of safety. Method range {marketCurrency(currentValuation.summary.fairValueLow)} – {marketCurrency(currentValuation.summary.fairValueHigh)}.</p></article>
+            <article className="fair-value-side"><small>Stock Type</small><strong>{stockTypeLabels[currentValuation.classification.type]}</strong><p>{currentValuation.classification.basis}</p></article>
           </div>
           <div className="fair-value-methods">
-            {currentValuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}`}>
-              <header><h3><MetricTip metric={fairValueGlossaryIds[method.key]}>{method.name}</MetricTip></h3>{method.fairValue == null && <span>Not available</span>}</header>
+            {currentValuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}${method.referenceOnly ? ' reference' : ''}`}>
+              <header><h3><MetricTip metric={fairValueGlossaryIds[method.key]}>{method.name}</MetricTip></h3>{method.referenceOnly ? <span className="fair-value-ref">Reference only</span> : method.fairValue == null && <span>Not available</span>}</header>
               <strong>{marketCurrency(method.fairValue)}</strong>
+              {!method.referenceOnly && method.bearValue != null && method.bullValue != null && <span className="fair-value-method-range">Bear {marketCurrency(method.bearValue)} · Bull {marketCurrency(method.bullValue)}</span>}
               <p>{method.note ?? method.description}</p>
             </article>)}
           </div>
-          <details className="fair-value-details">
-            <summary>Show formula assumptions and method guidance</summary>
+          <details className="fair-value-details" open>
+            <summary>Assumptions, stock classification and method details</summary>
+            <div className="fair-value-assumptions">
+              <p><strong>Stock classification:</strong> {stockTypeLabels[currentValuation.classification.type]} · sector {currentValuation.classification.sector ?? 'not provided by Yahoo'} · industry {currentValuation.classification.industry ?? 'not provided by Yahoo'}.</p>
+              {currentValuation.inputs && <>
+                <p><strong>Trailing 12-month EPS:</strong> {marketCurrency(currentValuation.inputs.trailingEps)} ({currentValuation.inputs.trailingEpsSource ?? 'not available'}) · growth {hasNumber(currentValuation.inputs.growthRate) ? decimalPercent(currentValuation.inputs.growthRate) : dash}{currentValuation.inputs.growthBasis ? ` (${currentValuation.inputs.growthBasis})` : ''}</p>
+                <p><strong>Normalised free cash flow:</strong> {marketCurrency(currentValuation.inputs.normalisedFreeCashFlow)}{currentValuation.inputs.normalisedFreeCashFlowYears ? ` over ${currentValuation.inputs.normalisedFreeCashFlowYears} years` : ' (not available)'} · average EBITDA {marketCurrency(currentValuation.inputs.normalisedEbitda)}{currentValuation.inputs.normalisedEbitdaYears ? ` over ${currentValuation.inputs.normalisedEbitdaYears} years` : ' (not available)'}</p>
+                <p><strong>Dividend per share:</strong> {marketCurrency(currentValuation.inputs.dividendPerShare)} ({currentValuation.inputs.dividendPerShareBasis ?? 'not available'})</p>
+                <p><strong>Cost of equity:</strong> {currentValuation.inputs.costOfEquityBasis}. <strong>Discount rate:</strong> {currentValuation.inputs.discountRateBasis}. <strong>Terminal growth:</strong> {decimalPercent(currentValuation.inputs.terminalGrowth)}.</p>
+                <p><strong>Peer samples:</strong> P/E {peerSampleLabel(currentValuation.inputs.peerSample.pe)} · P/B {peerSampleLabel(currentValuation.inputs.peerSample.pb)} · EV/EBITDA {peerSampleLabel(currentValuation.inputs.peerSample.evEbitda)}.</p>
+              </>}
+              {currentValuation.assumptions && <p><strong>Rate assumptions (as of {currentValuation.assumptions.asOf ?? 'not stated'}):</strong> risk-free {decimalPercent(currentValuation.assumptions.riskFreeRate)} · equity risk premium {decimalPercent(currentValuation.assumptions.equityRiskPremium)} · terminal growth {decimalPercent(currentValuation.assumptions.terminalGrowth)} · AAA bond yield {decimalPercent(currentValuation.assumptions.aaaBondYield)} · margin of safety {decimalPercent(currentValuation.assumptions.marginOfSafety)}.</p>}
+              {currentValuation.reverseDcf && <p><strong><MetricTip metric="reverseDcf">Reverse DCF</MetricTip>:</strong> {currentValuation.reverseDcf.applicable && currentValuation.reverseDcf.impliedGrowth != null ? `Today's price implies ${decimalPercent(currentValuation.reverseDcf.impliedGrowth)} yearly free cash flow growth. ` : ''}{currentValuation.reverseDcf.note}</p>}
+              {currentValuation.summary.weighting.length > 0 && <p><strong>Base weights:</strong> {currentValuation.summary.weighting.map((item) => `${item.name} ${Math.round(item.weightShare * 100)}%`).join(' · ')}.</p>}
+            </div>
             {currentValuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
             {currentValuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
             {currentValuation.notes.map((note) => <p key={note}>{note}</p>)}

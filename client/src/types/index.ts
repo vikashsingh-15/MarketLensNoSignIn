@@ -53,14 +53,37 @@ export interface StockAdvancedMarketData {
   unavailable?: boolean; fallback?: boolean; betaBasis?: string | null; unavailableMetrics?: string[];
   cache: CacheMetadata;
 }
-export type FairValueMethodKey = 'GRAHAM_NUMBER' | 'GRAHAM_GROWTH' | 'RELATIVE_PE' | 'DCF';
-export interface FairValueMethod { key: FairValueMethodKey; name: string; fairValue: number | null; description: string; note: string | null }
+export type FairValueMethodKey = 'JUSTIFIED_PB' | 'PEER_PB' | 'DDM' | 'PEER_PE' | 'PEER_EV_EBITDA' | 'EV_EBITDA_AVG' | 'DCF' | 'GRAHAM_NUMBER' | 'GRAHAM_GROWTH';
+export type ValuationStockType = 'financial' | 'dividend-stable' | 'cyclical' | 'general';
+export type ValuationConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+export interface FairValueMethod {
+  key: FairValueMethodKey; name: string; fairValue: number | null; bearValue: number | null; bullValue: number | null;
+  description: string; note: string | null; referenceOnly: boolean; weight?: number;
+}
+export interface PeerPercentiles { p25: number; p50: number; p75: number; count: number; level: 'industry' | 'sector' }
 export interface StockValuation {
-  source: 'MarketLens calculation'; yahooSymbol: string | null; updatedAt: string; currency: string;
+  source: 'MarketLens calculation'; formulaVersion?: number; yahooSymbol: string | null; updatedAt: string; currency: string;
   currentPrice: number | null; statementFiscalYearEnd: string | null;
+  classification: { type: ValuationStockType; sector: string | null; industry: string | null; known: boolean; basis: string };
   methods: FairValueMethod[];
-  summary: { fairValueLow: number | null; fairValueHigh: number | null; fairValueMedian: number | null; marginOfSafetyPercent: number; buyBelowPrice: number | null; upsidePercent: number | null; methodCount: number };
-  assumptions?: { aaaBondYield: number; marginOfSafety: number };
+  summary: {
+    fairValueLow: number | null; fairValueHigh: number | null; fairValueMedian: number | null;
+    bearValue: number | null; baseValue: number | null; bullValue: number | null;
+    marginOfSafetyPercent: number; buyBelowPrice: number | null; upsidePercent: number | null; methodCount: number;
+    confidence: ValuationConfidence; confidenceReasons: string[]; status: 'OK' | 'NOT_ENOUGH_DATA';
+    weighting: Array<{ key: FairValueMethodKey; name: string; weight: number; weightShare: number }>;
+  };
+  reverseDcf?: { applicable: boolean; impliedGrowth: number | null; note: string };
+  inputs?: {
+    trailingEps: number | null; trailingEpsSource: string | null; trailingEpsReliable: boolean;
+    growthRate: number | null; growthBasis: string | null; bookValuePerShare: number | null; roe: number | null;
+    normalisedFreeCashFlow: number | null; normalisedFreeCashFlowYears: number | null;
+    normalisedEbitda: number | null; normalisedEbitdaYears: number | null;
+    dividendPerShare: number | null; dividendPerShareBasis: string | null;
+    costOfEquity: number; costOfEquityBasis: string; discountRate: number; discountRateBasis: string; terminalGrowth: number;
+    peerSample: { pe: PeerPercentiles | null; pb: PeerPercentiles | null; evEbitda: PeerPercentiles | null };
+  };
+  assumptions?: { aaaBondYield: number; marginOfSafety: number; asOf?: string; riskFreeRate?: number; equityRiskPremium?: number; terminalGrowth?: number };
   guidance: Array<{ stockType: string; method: string }>;
   notes: string[];
   unavailable: boolean;
