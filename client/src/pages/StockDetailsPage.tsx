@@ -1,4 +1,4 @@
-import { Activity, BrainCircuit, ChevronDown, ChevronUp, Gauge, RefreshCw, ShieldCheck, Target, TriangleAlert, Users, WalletCards } from 'lucide-react';
+import { Activity, BrainCircuit, Calculator, ChevronDown, ChevronUp, Gauge, RefreshCw, ShieldCheck, Target, TriangleAlert, Users, WalletCards } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
@@ -13,6 +13,7 @@ import { api, getApiErrorMessage } from '../services/api';
 import type { MetricGlossaryId } from '../data/metricGlossary';
 import type { Analytics, QuantSignal, QuantSignalResult, Recommendation, Stock, StockAdvancedMarketData, StockMarketData, StockNewsSentiment, StockValuation, StrategyKey, StrategyScreenResult } from '../types';
 import { formatCurrency } from '../utils/format';
+import { calculateFairValue, EMPTY_CALCULATOR_INPUTS, type FairValueCalculatorInputs, type FairValueCalculatorResult } from '../utils/fairValueCalculator';
 
 const hasNumber = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
 const dash = '—';
@@ -37,6 +38,12 @@ const stockTypeLabels: Record<StockValuation['classification']['type'], string> 
 const peerSampleLabel = (peer: { count: number; level: 'industry' | 'sector' } | null | undefined) => peer ? `${peer.count} ${peer.level} peers` : 'not available';
 const quantEngineGlossaryIds: Record<QuantSignalResult['engines'][number]['key'], MetricGlossaryId> = { MEAN_REVERSION: 'meanReversion', MULTI_FACTOR: 'multiFactorScore', TREND_BREAKOUT: 'trendBreakout', SMART_MONEY: 'smartMoneyFlow', ML_ENSEMBLE: 'adaptiveMlProbability' };
 const quantMetricGlossaryIds: Partial<Record<string, MetricGlossaryId>> = { rsi14: 'rsi14', lowerBand: 'lowerBollingerBand', trailingPE: 'trailingPE', ema20: 'ema20_50', ema50: 'ema20_50', cmf20: 'chaikinMoneyFlow', obvBreakout: 'obv', institutionOwnership: 'institutionalOwnership', probability: 'adaptiveMlProbability', validationAccuracy: 'balancedAccuracy' };
+const calculatorFields: Array<{ key: keyof FairValueCalculatorInputs; label: string; description: string }> = [
+  { key: 'eps', label: 'EPS (₹ per share)', description: 'The profit earned for each share in the last 12 months.' },
+  { key: 'fairPe', label: 'Fair P/E (times)', description: 'The price you would pay for each rupee of yearly profit.' },
+  { key: 'bookValuePerShare', label: 'Book value per share (₹)', description: 'The accounting net worth of the company for each share.' },
+  { key: 'fairPb', label: 'Fair P/B (times)', description: 'The price you would pay for each rupee of accounting net worth.' },
+];
 
 function QualityCard({ label, value, description }: { label: ReactNode; value: ReactNode; description: string }) {
   return <article className="quality-card"><small>{label}</small><strong>{value}</strong><p>{description}</p></article>;
@@ -88,6 +95,8 @@ export function StockDetailsPage() {
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
   const [fairValueOpen, setFairValueOpen] = useState(false);
+  const [calculatorInputs, setCalculatorInputs] = useState<Record<string, FairValueCalculatorInputs>>({});
+  const [calculatorResult, setCalculatorResult] = useState<{ symbol: string; result: FairValueCalculatorResult } | null>(null);
   const valuationRequestRef = useRef(0);
   const fairValueRef = useRef<HTMLElement>(null);
   const [sections, setSections] = useState<Record<string, boolean>>({});
@@ -191,6 +200,11 @@ export function StockDetailsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
 
+  // Clear the calculator result when the stock changes. Inputs stay per stock.
+  useEffect(() => {
+    setCalculatorResult(null);
+  }, [symbol]);
+
   const openFairValue = () => {
     setFairValueOpen(true);
     requestAnimationFrame(() => fairValueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -208,6 +222,12 @@ export function StockDetailsPage() {
   const fairValueBase = currentValuation && !currentValuation.unavailable
     ? (currentValuation.summary.baseValue ?? currentValuation.summary.fairValueMedian) : null;
   const fairValueUpside = currentValuation && !currentValuation.unavailable ? currentValuation.summary.upsidePercent : null;
+  const currentCalculatorInputs = calculatorInputs[symbol] ?? EMPTY_CALCULATOR_INPUTS;
+  const setCalculatorInput = (field: keyof FairValueCalculatorInputs, value: string) => {
+    setCalculatorInputs((current) => ({ ...current, [symbol]: { ...(current[symbol] ?? EMPTY_CALCULATOR_INPUTS), [field]: value } }));
+    setCalculatorResult(null);
+  };
+  const ownFairValueResult = calculatorResult && calculatorResult.symbol === symbol ? calculatorResult.result : null;
 
   if (!data) return <Loading/>;
   const a = data.analytics;
@@ -373,6 +393,36 @@ export function StockDetailsPage() {
             {currentValuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
             {currentValuation.notes.map((note) => <p key={note}>{note}</p>)}
           </details>
+        </>}
+      </>}
+    </section>
+
+    <section className="panel fair-value-calculator-panel">
+      <PanelToggle title={<>Fair Value Calculator</>} subtitle="Try your own EPS, P/E, book value and P/B · nothing is prefilled and nothing is sent to the server" open={!!sections.calculator} onToggle={() => toggleSection('calculator')} aside={<Calculator size={19}/>}/>
+      {sections.calculator && <>
+        <div className="fair-value-calculator-grid">
+          {calculatorFields.map((field) => <label key={field.key} className="fair-value-calculator-field">
+            <span>{field.label}</span>
+            <input type="number" inputMode="decimal" step="any" min="0" value={currentCalculatorInputs[field.key]} onChange={(event) => setCalculatorInput(field.key, event.target.value)} placeholder="0.00"/>
+            <small>{field.description}</small>
+          </label>)}
+        </div>
+        <div className="fair-value-calculator-actions">
+          <button type="button" className="secondary-button" onClick={() => setCalculatorResult({ symbol, result: calculateFairValue(currentCalculatorInputs) })}>Calculate fair value</button>
+          <span className="fair-value-calculator-note">Your inputs are kept for each stock on this page. Switching stocks clears the result. Nothing is sent to the server.</span>
+        </div>
+        {ownFairValueResult && <>
+          <p className="fair-value-calculator-label">Your estimate, based on your inputs</p>
+          {ownFairValueResult.status === 'not_available'
+            ? <div className="advanced-placeholder"><p>No valid method. Enter a positive EPS and fair P/E, or a positive book value per share and fair P/B.</p></div>
+            : <div className="fair-value-summary fair-value-calculator-summary">
+              <article className="fair-value-card"><small>P/E value</small><strong>{ownFairValueResult.peValue != null ? marketCurrency(ownFairValueResult.peValue) : 'Ignored'}</strong><p>EPS × fair P/E.</p></article>
+              <article className="fair-value-card"><small>P/B value</small><strong>{ownFairValueResult.pbValue != null ? marketCurrency(ownFairValueResult.pbValue) : 'Ignored'}</strong><p>Book value per share × fair P/B.</p></article>
+              {ownFairValueResult.status === 'ok'
+                ? <article className="fair-value-card fair-value-card-median"><small>Fair value</small><strong>{marketCurrency(ownFairValueResult.fair)}</strong><p>{ownFairValueResult.low != null && ownFairValueResult.high != null && ownFairValueResult.low !== ownFairValueResult.high ? `Range ${marketCurrency(ownFairValueResult.low)} – ${marketCurrency(ownFairValueResult.high)}. ` : ''}Average of the valid methods.</p></article>
+                : <article className="fair-value-card fair-value-card-median"><small>Range only</small><strong>{marketCurrency(ownFairValueResult.low)} – {marketCurrency(ownFairValueResult.high)}</strong><p>P/E and P/B differ by over 50% of their average, so no single fair value is shown.</p></article>}
+            </div>}
+          <ul className="fair-value-calculator-reasons">{ownFairValueResult.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
         </>}
       </>}
     </section>

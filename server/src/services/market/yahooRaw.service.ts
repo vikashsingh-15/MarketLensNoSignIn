@@ -43,6 +43,13 @@ export interface RawYahooChartQuote {
   adjclose: number | null;
 }
 
+export interface RawYahooSplit {
+  date: Date;
+  numerator: number;
+  denominator: number;
+  splitRatio: string;
+}
+
 export interface RawYahooChartResult {
   meta: {
     currency?: string;
@@ -57,6 +64,7 @@ export interface RawYahooChartResult {
     regularMarketTime?: number;
   };
   quotes: RawYahooChartQuote[];
+  splits: RawYahooSplit[];
 }
 
 const finiteOrNull = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -69,6 +77,7 @@ export async function fetchYahooChartRaw(
     period1: String(Math.floor(options.period1.getTime() / 1000)),
     period2: String(Math.floor(options.period2.getTime() / 1000)),
     interval: options.interval || '1d',
+    events: 'div,splits',
     includeAdjustedClose: 'true',
   });
   const body = await fetchYahooJson(`/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?${params}`) as {
@@ -76,6 +85,9 @@ export async function fetchYahooChartRaw(
       result?: Array<{
         meta?: RawYahooChartResult['meta'];
         timestamp?: number[];
+        events?: {
+          splits?: Record<string, { date?: number; numerator?: number; denominator?: number; splitRatio?: string }>;
+        };
         indicators?: {
           quote?: Array<{
             open?: Array<number | null>;
@@ -106,7 +118,17 @@ export async function fetchYahooChartRaw(
     volume: finiteOrNull(quote.volume?.[index]),
     adjclose: finiteOrNull(adjusted[index]),
   }));
-  return { meta: result.meta, quotes };
+  const splits = Object.values(result.events?.splits || {})
+    .filter((item) => typeof item.date === 'number' && typeof item.numerator === 'number' && typeof item.denominator === 'number'
+      && item.numerator > 0 && item.denominator > 0 && Number.isFinite(item.date))
+    .map((item): RawYahooSplit => ({
+      date: new Date(item.date! * 1000),
+      numerator: item.numerator!,
+      denominator: item.denominator!,
+      splitRatio: item.splitRatio || `${item.numerator}:${item.denominator}`,
+    }))
+    .sort((a, b) => a.date.getTime() - b.date.getTime());
+  return { meta: result.meta, quotes, splits };
 }
 
 const FUNDAMENTAL_FIELDS = [
@@ -227,24 +249,28 @@ async function getCrumbSession(forceRefresh = false): Promise<CrumbSession> {
   throw lastError instanceof Error ? lastError : new Error('Yahoo Finance did not return a crumb');
 }
 
-async function fetchYahooAuthed(urlForCrumb: (crumb: string) => string): Promise<Response> {
-  let session = await getCrumbSession();
-  let response = await fetch(urlForCrumb(session.crumb), {
-    headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: 'application/json', Cookie: session.cookie },
+async function fetchYahooAuthed(urlForCrumb: (crumb: string) => string, init: RequestInit = {}): Promise<Response> {
+  const request = (session: CrumbSession) => fetch(urlForCrumb(session.crumb), {
+    ...init,
+    headers: {
+      'User-Agent': YAHOO_USER_AGENT,
+      Accept: 'application/json',
+      ...(init.headers as Record<string, string> | undefined),
+      Cookie: session.cookie,
+    },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
+  let session = await getCrumbSession();
+  let response = await request(session);
   if (response.status === 401) {
     session = await getCrumbSession(true);
-    response = await fetch(urlForCrumb(session.crumb), {
-      headers: { 'User-Agent': YAHOO_USER_AGENT, Accept: 'application/json', Cookie: session.cookie },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    response = await request(session);
   }
   if (response.status === 429) {
     crumbBlockedUntil = Date.now() + CRUMB_BLOCK_MS;
     throw crumbRateLimitError();
   }
-  if (!response.ok) throw new Error(`Yahoo Finance quote summary failed with status ${response.status}`);
+  if (!response.ok) throw new Error(`Yahoo Finance request failed with status ${response.status}`);
   return response;
 }
 
@@ -282,6 +308,69 @@ export async function fetchYahooQuoteSummaryRaw(yahooSymbol: string, modules: st
     }
   }
   return normalized;
+}
+
+export interface RawYahooScreenerQuote {
+  symbol: string;
+  shortName: string | null;
+  currency: string | null;
+  price: number | null;
+  trailingPE: number | null;
+  priceToBook: number | null;
+  eps: number | null;
+  bookValue: number | null;
+}
+
+// Lists equities in one Yahoo industry for one region (default India).
+// Yahoo expects the industry label with an em dash (for example Banks—Regional).
+export async function fetchYahooScreenerIndustryRaw(industry: string, region = 'in'): Promise<RawYahooScreenerQuote[]> {
+  const size = 250;
+  const maxResults = 1000;
+  const quotes: RawYahooScreenerQuote[] = [];
+  for (let offset = 0; offset < maxResults; offset += size) {
+    const response = await fetchYahooAuthed(
+      (crumb) => `https://query1.finance.yahoo.com/v1/finance/screener?crumb=${encodeURIComponent(crumb)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          size, offset, sortField: 'intradaymarketcap', sortType: 'DESC', quoteType: 'EQUITY', topOperator: 'AND',
+          query: { operator: 'AND', operands: [
+            { operator: 'eq', operands: ['region', region] },
+            { operator: 'eq', operands: ['industry', industry] },
+          ] },
+          userId: '', userIdType: 'guid',
+        }),
+      },
+    );
+    const body = await response.json() as {
+      finance?: {
+        result?: Array<{ total?: number; quotes?: Array<Record<string, unknown>> }>;
+        error?: { description?: string };
+      };
+    };
+    const result = body.finance?.result?.[0];
+    if (!result) {
+      throw new Error(`Yahoo Finance screener returned no data for industry ${industry}: ${body.finance?.error?.description || 'empty response'}`);
+    }
+    const page = result.quotes ?? [];
+    for (const quote of page) {
+      if (typeof quote.symbol !== 'string') continue;
+      quotes.push({
+        symbol: quote.symbol,
+        shortName: typeof quote.shortName === 'string' ? quote.shortName : null,
+        currency: typeof quote.currency === 'string' ? quote.currency : null,
+        price: finiteOrNull(quote.regularMarketPrice),
+        trailingPE: finiteOrNull(quote.trailingPE),
+        priceToBook: finiteOrNull(quote.priceToBook),
+        eps: finiteOrNull(quote.epsTrailingTwelveMonths),
+        bookValue: finiteOrNull(quote.bookValue),
+      });
+    }
+    const total = typeof result.total === 'number' ? result.total : page.length;
+    if (page.length === 0 || quotes.length >= total || quotes.length >= maxResults) break;
+  }
+  return quotes;
 }
 
 export interface RawYahooNewsItem {

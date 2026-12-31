@@ -657,6 +657,40 @@ async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchang
   };
 }
 
+// Current snapshot for the Level 3 peer method: industry plus the per-share
+// values and multiples on the current basis.
+export interface YahooPeerTargetSnapshot {
+  yahooSymbol: string;
+  sector: string | null;
+  industry: string | null;
+  currency: string;
+  currentPrice: number | null;
+  trailingPE: number | null;
+  trailingEps: number | null;
+  priceToBook: number | null;
+  bookValuePerShare: number | null;
+}
+
+export async function loadYahooPeerTarget(stock: Pick<IStock, 'symbol' | 'exchange'>): Promise<YahooPeerTargetSnapshot> {
+  const { yahooSymbol, result } = await quoteSummaryWithFallback(stock, ['price', 'assetProfile', 'summaryDetail', 'defaultKeyStatistics', 'financialData']);
+  const price = result.price;
+  const profile = result.assetProfile;
+  const summary = result.summaryDetail;
+  const statistics = result.defaultKeyStatistics;
+  const financial = result.financialData;
+  const sector = typeof profile?.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
+  const industry = typeof profile?.industry === 'string' && profile.industry.trim() ? profile.industry.trim() : null;
+  const currency = String(price?.currency || summary?.currency || financial?.financialCurrency || 'INR').toUpperCase();
+  const currentPrice = numberOrNull(price?.regularMarketPrice ?? financial?.currentPrice);
+  const trailingPE = numberOrNull(summary?.trailingPE);
+  const priceToBook = numberOrNull(statistics?.priceToBook);
+  const reportedEps = numberOrNull(statistics?.trailingEps);
+  const reportedBookValue = numberOrNull(statistics?.bookValue);
+  const trailingEps = reportedEps ?? (currentPrice != null && trailingPE != null && trailingPE > 0 ? currentPrice / trailingPE : null);
+  const bookValuePerShare = reportedBookValue ?? (currentPrice != null && priceToBook != null && priceToBook > 0 ? currentPrice / priceToBook : null);
+  return { yahooSymbol, sector, industry, currency, currentPrice, trailingPE, trailingEps, priceToBook, bookValuePerShare };
+}
+
 export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange'>) {
   const quotePromise = databaseFirstMarketData(stock, 'QUOTE', async () => {
     try {

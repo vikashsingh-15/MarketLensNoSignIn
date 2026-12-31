@@ -517,6 +517,22 @@ html[data-theme='dark'] .stock-search-status.error{color:#ef8a8a}
 html[data-theme='dark'] .fair-value-confidence,html[data-theme='dark'] .fair-value-side{background:#1a2620;border-color:#2a3a32}
 html[data-theme='dark'] .fair-value-confidence strong,html[data-theme='dark'] .fair-value-side strong{color:#eef5f1}
 html[data-theme='dark'] .fair-value-confidence ul,html[data-theme='dark'] .fair-value-side p{color:#8fa29a}
+.fair-value-calculator-panel .panel-heading>svg{color:#16895b}
+.fair-value-calculator-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px 18px 0}
+.fair-value-calculator-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.fair-value-calculator-field>span{font-size:10px;font-weight:750;color:#2e453a}
+.fair-value-calculator-field input{border:1px solid #dce4e0;border-radius:8px;padding:8px 10px;font-size:13px;font-weight:700;color:#1c2d25;background:white;min-width:0}
+.fair-value-calculator-field small{font-size:10px;line-height:1.4;color:#7d8983}
+.fair-value-calculator-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:14px 18px 16px}
+.fair-value-calculator-note{font-size:10px;line-height:1.45;color:#7d8983}
+.fair-value-calculator-label{margin:0;padding:0 18px 8px;font-size:10px;font-weight:750;color:#167c52;text-transform:uppercase;letter-spacing:.05em}
+.fair-value-calculator-summary{padding:0 18px 12px}
+.fair-value-calculator-reasons{margin:0;padding:0 18px 16px 34px;color:#6f7d75;font-size:10px;line-height:1.5}
+@media(max-width:900px){.fair-value-calculator-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.fair-value-calculator-grid{grid-template-columns:1fr}}
+html[data-theme='dark'] .fair-value-calculator-field>span{color:#cfe2d8}
+html[data-theme='dark'] .fair-value-calculator-field input{background:#18241e;border-color:#2a3a32;color:#eef5f1}
+html[data-theme='dark'] .fair-value-calculator-field small,html[data-theme='dark'] .fair-value-calculator-note,html[data-theme='dark'] .fair-value-calculator-reasons{color:#8fa29a}
 html[data-theme='dark'] .fair-value-method.reference{background:#151f1a;border-color:#26342d}
 html[data-theme='dark'] .fair-value-method-range{color:#a9bbb3}
 html[data-theme='dark'] .fair-value-method header .fair-value-ref{background:#223029;color:#a9bbb3}
