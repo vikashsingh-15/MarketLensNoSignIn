@@ -18,6 +18,7 @@ const NOW = new Date('2026-12-30T00:00:00Z');
 
 const year = (date: string, overrides: Partial<ValuationYear> = {}): ValuationYear => ({
   date: new Date(date),
+  accountingStandard: 'ind_as',
   revenue: 10000,
   netIncome: 1000,
   freeCashFlow: 800,

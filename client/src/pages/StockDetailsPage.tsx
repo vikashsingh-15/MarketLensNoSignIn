@@ -11,7 +11,7 @@ import { RecommendationsTable } from '../components/RecommendationsTable';
 import { NewsSentimentFeed } from '../components/NewsSentimentFeed';
 import { api, getApiErrorMessage } from '../services/api';
 import type { MetricGlossaryId } from '../data/metricGlossary';
-import type { Analytics, QuantSignal, QuantSignalResult, Recommendation, Stock, StockAdvancedMarketData, StockMarketData, StockNewsSentiment, StockValuation, StrategyKey, StrategyScreenResult } from '../types';
+import type { Analytics, FairValueLevelView, FairValueOtherCheck, QuantSignal, QuantSignalResult, Recommendation, Stock, StockAdvancedMarketData, StockFairValue, StockMarketData, StockNewsSentiment, StrategyKey, StrategyScreenResult } from '../types';
 import { formatCurrency } from '../utils/format';
 import { calculateFairValue, EMPTY_CALCULATOR_INPUTS, type FairValueCalculatorInputs, type FairValueCalculatorResult } from '../utils/fairValueCalculator';
 
@@ -33,9 +33,6 @@ const compactNumber = (value: number | null | undefined) => hasNumber(value) ? n
 const strategyNames: Record<StrategyKey, string> = { DEFENSIVE_VALUE: 'Defensive Value', GROWTH_AT_VALUE: 'Growth at a Fair Price', ASSET_BARGAIN: 'Asset Bargain', TOTAL_RETURN_VALUE: 'Total Return Value', QUALITY_COMPOUNDER: 'Quality Compounder', CONSISTENT_COMPOUNDER: 'Consistent Compounder' };
 const quantSignalLabels: Record<QuantSignal, string> = { STRONG_BUY: 'Strong Buy', BUY: 'Buy', HOLD: 'Hold', SELL: 'Sell', STRONG_SELL: 'Strong Sell', INSUFFICIENT_DATA: 'Insufficient Data' };
 const strategyGlossaryIds: Record<StrategyKey, MetricGlossaryId> = { DEFENSIVE_VALUE: 'defensiveValue', GROWTH_AT_VALUE: 'growthAtFairPrice', ASSET_BARGAIN: 'assetBargain', TOTAL_RETURN_VALUE: 'totalReturnValue', QUALITY_COMPOUNDER: 'qualityCompounder', CONSISTENT_COMPOUNDER: 'consistentCompounder' };
-const fairValueGlossaryIds: Record<StockValuation['methods'][number]['key'], MetricGlossaryId> = { JUSTIFIED_PB: 'justifiedPB', PEER_PB: 'peerPB', DDM: 'ddm', PEER_PE: 'peerPE', PEER_EV_EBITDA: 'peerEvEbitda', EV_EBITDA_AVG: 'evEbitdaAverage', DCF: 'discountedCashFlow', GRAHAM_NUMBER: 'grahamNumber', GRAHAM_GROWTH: 'grahamGrowthFormula' };
-const stockTypeLabels: Record<StockValuation['classification']['type'], string> = { financial: 'Financial', 'dividend-stable': 'Dividend-stable', cyclical: 'Cyclical', general: 'General' };
-const peerSampleLabel = (peer: { count: number; level: 'industry' | 'sector' } | null | undefined) => peer ? `${peer.count} ${peer.level} peers` : 'not available';
 const quantEngineGlossaryIds: Record<QuantSignalResult['engines'][number]['key'], MetricGlossaryId> = { MEAN_REVERSION: 'meanReversion', MULTI_FACTOR: 'multiFactorScore', TREND_BREAKOUT: 'trendBreakout', SMART_MONEY: 'smartMoneyFlow', ML_ENSEMBLE: 'adaptiveMlProbability' };
 const quantMetricGlossaryIds: Partial<Record<string, MetricGlossaryId>> = { rsi14: 'rsi14', lowerBand: 'lowerBollingerBand', trailingPE: 'trailingPE', ema20: 'ema20_50', ema50: 'ema20_50', cmf20: 'chaikinMoneyFlow', obvBreakout: 'obv', institutionOwnership: 'institutionalOwnership', probability: 'adaptiveMlProbability', validationAccuracy: 'balancedAccuracy' };
 const calculatorFields: Array<{ key: keyof FairValueCalculatorInputs; label: string; description: string }> = [
@@ -79,6 +76,54 @@ function PanelToggle({ title, subtitle, open, onToggle, aside }: { title: ReactN
   </div>;
 }
 
+function LevelCheckCard({ item }: { item: FairValueLevelView }) {
+  const valueText = item.status === 'ok' && hasNumber(item.fair)
+    ? marketCurrency(item.fair)
+    : item.status === 'range_only' && hasNumber(item.low) && hasNumber(item.high)
+      ? `${marketCurrency(item.low)} – ${marketCurrency(item.high)}`
+      : 'Not available';
+  return <article className={`fair-level-card${item.usedForHeadline ? ' used' : ''}${item.skipped ? ' skipped' : ''}`}>
+    <header>
+      <h4>{item.title}</h4>
+      <span className={`fair-status-pill ${item.status}`}>{item.status === 'ok' ? 'Value' : item.status === 'range_only' ? 'Range only' : 'Not available'}</span>
+    </header>
+    <p className="fair-level-label">{item.label}</p>
+    <strong>{valueText}</strong>
+    <div className="fair-level-meta">
+      {item.confidence && <span className={`fair-confidence-pill ${item.confidence}`}>Confidence: {item.confidence.toUpperCase()}{item.confidenceLabel ? ` · ${item.confidenceLabel}` : ''}</span>}
+      {item.usedForHeadline ? <span className="fair-use-pill used">Used for headline</span> : item.skipped ? <span className="fair-use-pill skipped">Skipped</span> : <span className="fair-use-pill">Cross-check only</span>}
+    </div>
+    {item.skipped && item.skippedReason && <p className="fair-skipped-reason">Skipped: {item.skippedReason}</p>}
+    <details className="fair-level-details" open={item.usedForHeadline || item.skipped}>
+      <summary>Inputs and reasons</summary>
+      <ul>{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+    </details>
+  </article>;
+}
+
+function OtherCheckCard({ item }: { item: FairValueOtherCheck }) {
+  const valueText = item.status === 'ok' && hasNumber(item.fair)
+    ? marketCurrency(item.fair)
+    : item.status === 'range_only' && hasNumber(item.low) && hasNumber(item.high)
+      ? `${marketCurrency(item.low)} – ${marketCurrency(item.high)}`
+      : 'Not available';
+  return <article className={`fair-level-card other${item.key === 'LEVEL_4' ? ' level4' : ''}`}>
+    <header>
+      <h4>{item.name}</h4>
+      <span className={`fair-status-pill ${item.status}`}>{item.status === 'ok' ? 'Value' : 'Not available'}</span>
+    </header>
+    <strong>{valueText}</strong>
+    {item.confidence && <div className="fair-level-meta"><span className={`fair-confidence-pill ${item.confidence}`}>Confidence: {item.confidence.toUpperCase()}</span></div>}
+    {hasNumber(item.bearValue) && hasNumber(item.bullValue) && <p className="fair-other-range">Bear {marketCurrency(item.bearValue)} · Bull {marketCurrency(item.bullValue)}</p>}
+    {item.note && <p className="fair-other-note">{item.note}</p>}
+    <p className="fair-other-description">{item.description}</p>
+    {item.reasons.length > 0 && <details className="fair-level-details" open={item.key === 'LEVEL_4'}>
+      <summary>Inputs and reasons</summary>
+      <ul>{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+    </details>}
+  </article>;
+}
+
 export function StockDetailsPage() {
   const { symbol = '' } = useParams();
   const [data, setData] = useState<{ stock: Stock; analytics: Analytics | null } | null>(null);
@@ -90,7 +135,7 @@ export function StockDetailsPage() {
   const [advanced, setAdvanced] = useState<StockAdvancedMarketData | null>(null);
   const [advancedLoading, setAdvancedLoading] = useState(false);
   const [advancedError, setAdvancedError] = useState('');
-  const [valuation, setValuation] = useState<StockValuation | null>(null);
+  const [valuation, setValuation] = useState<StockFairValue | null>(null);
   const [valuationSymbol, setValuationSymbol] = useState('');
   const [valuationLoading, setValuationLoading] = useState(true);
   const [valuationError, setValuationError] = useState('');
@@ -99,10 +144,9 @@ export function StockDetailsPage() {
   const [calculatorResult, setCalculatorResult] = useState<{ symbol: string; result: FairValueCalculatorResult } | null>(null);
   const valuationRequestRef = useRef(0);
   const fairValueRef = useRef<HTMLElement>(null);
+  const calculatorRef = useRef<HTMLElement>(null);
   const [sections, setSections] = useState<Record<string, boolean>>({});
   const toggleSection = (key: string) => setSections((current) => ({ ...current, [key]: !current[key] }));
-  const [aaaBondYield, setAaaBondYield] = useState('8');
-  const [marginOfSafety, setMarginOfSafety] = useState('25');
   const [strategyScreens, setStrategyScreens] = useState<StrategyScreenResult[]>([]);
   const [strategyLoading, setStrategyLoading] = useState(true);
   const [strategyError, setStrategyError] = useState('');
@@ -181,9 +225,7 @@ export function StockDetailsPage() {
     setValuationSymbol(symbol);
     setValuationLoading(true); setValuationError('');
     try {
-      const { data: response } = await api.get<StockValuation>(`/stocks/${symbol}/valuation`, {
-        params: { aaaBondYield, marginOfSafety },
-      });
+      const { data: response } = await api.get<StockFairValue>(`/stocks/${symbol}/valuation`);
       if (requestId !== valuationRequestRef.current) return;
       setValuation(response);
     }
@@ -210,6 +252,11 @@ export function StockDetailsPage() {
     requestAnimationFrame(() => fairValueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
+  const openCalculator = () => {
+    setSections((current) => ({ ...current, calculator: true }));
+    requestAnimationFrame(() => calculatorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+
   const loadAdvanced = async () => {
     setAdvancedLoading(true); setAdvancedError('');
     try { const { data: response } = await api.get(`/stocks/${symbol}/market-data/advanced`); setAdvanced(response); }
@@ -219,9 +266,9 @@ export function StockDetailsPage() {
 
   const currentValuation = valuationSymbol === symbol ? valuation : null;
   const valuationDisplayLoading = valuationLoading || valuationSymbol !== symbol;
-  const fairValueBase = currentValuation && !currentValuation.unavailable
-    ? (currentValuation.summary.baseValue ?? currentValuation.summary.fairValueMedian) : null;
-  const fairValueUpside = currentValuation && !currentValuation.unavailable ? currentValuation.summary.upsidePercent : null;
+  const headline = currentValuation?.headline ?? null;
+  const headlineFair = headline?.status === 'ok' ? headline.fair : null;
+  const headlineUpside = headline?.status === 'ok' ? headline.upsidePercent : null;
   const currentCalculatorInputs = calculatorInputs[symbol] ?? EMPTY_CALCULATOR_INPUTS;
   const setCalculatorInput = (field: keyof FairValueCalculatorInputs, value: string) => {
     setCalculatorInputs((current) => ({ ...current, [symbol]: { ...(current[symbol] ?? EMPTY_CALCULATOR_INPUTS), [field]: value } }));
@@ -252,11 +299,16 @@ export function StockDetailsPage() {
       <div className="stock-hero-prices">
         {marketData && <div className="hero-market-price"><small><MetricTip metric="currentPrice">Market price</MetricTip></small><strong>{marketCurrency(marketData.currentPrice, marketData.currency)}</strong><span className={priceChangePositive ? 'buy-text' : 'sell-text'}>{percentPoints(marketData.changePercent == null ? null : marketData.changePercent * 100)}</span></div>}
         <button type="button" className="hero-fair-value" onClick={openFairValue} aria-label="Open fair value estimates">
-          <small>Fair Value</small>
-          {valuationDisplayLoading ? <span className="hero-fair-value-loading"><span className="spinner"/>Loading…</span> : hasNumber(fairValueBase) ? <>
-            <strong>{marketCurrency(fairValueBase, currentValuation?.currency)}</strong>
-            {hasNumber(fairValueUpside) && <span className={fairValueUpside >= 0 ? 'buy-text' : 'sell-text'}>{`${fairValueUpside >= 0 ? '+' : ''}${fairValueUpside.toFixed(1)}%`}</span>}
-          </> : <strong>{dash}</strong>}
+          <small>{headline?.status === 'range_only' ? 'Fair Value range' : 'Fair Value'}</small>
+          {valuationDisplayLoading ? <span className="hero-fair-value-loading"><span className="spinner"/>Loading…</span>
+            : headline?.status === 'ok' && hasNumber(headlineFair) ? <>
+              <strong>{marketCurrency(headlineFair, currentValuation?.currency)}</strong>
+              {hasNumber(headlineUpside) && <span className={headlineUpside >= 0 ? 'buy-text' : 'sell-text'}>{`${headlineUpside >= 0 ? '+' : ''}${headlineUpside.toFixed(1)}%`}</span>}
+              <em className="hero-fair-value-meta">{headline.label}{headline.confidenceLabel ? ` · ${headline.confidenceLabel}` : ''}</em>
+            </> : headline?.status === 'range_only' && hasNumber(headline.low) && hasNumber(headline.high) ? <>
+              <strong>{marketCurrency(headline.low, currentValuation?.currency)} – {marketCurrency(headline.high, currentValuation?.currency)}</strong>
+              <em className="hero-fair-value-meta">{headline.label}{headline.confidenceLabel ? ` · ${headline.confidenceLabel}` : ''}</em>
+            </> : <strong>{headline?.notEnoughData ? 'Not enough data' : dash}</strong>}
         </button>
       </div>
     </div>
@@ -332,72 +384,58 @@ export function StockDetailsPage() {
     <section className="panel fair-value-panel" ref={fairValueRef}>
       <div className="panel-heading fair-value-heading">
         <button type="button" className="panel-toggle" onClick={() => setFairValueOpen((value) => !value)} aria-expanded={fairValueOpen}>
-          <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Methods chosen by stock type, with bear, base and bull cases · click to {fairValueOpen ? 'close' : 'open'}</p></span>
+          <span className="panel-toggle-text"><h2>Fair Value Estimates</h2><p>Level 2 then Level 3 fallback · Level 4, DCF and Graham under Other checks · click to {fairValueOpen ? 'close' : 'open'}</p></span>
           <span className="panel-toggle-icon">{fairValueOpen ? <ChevronUp size={18}/> : <ChevronDown size={18}/>}</span>
         </button>
         <div className="fair-value-heading-actions">
-          {currentValuation && !currentValuation.unavailable && fairValueBase != null && <span className="fair-value-peek">Base {marketCurrency(fairValueBase)}</span>}
+          {headline?.status === 'ok' && hasNumber(headline.fair) && <span className="fair-value-peek">{headline.title} {marketCurrency(headline.fair)}</span>}
+          {headline?.status === 'range_only' && <span className="fair-value-peek">{headline.title} range</span>}
           <button className="secondary-button" onClick={() => { setFairValueOpen(true); void loadValuation(); }} disabled={valuationLoading}><RefreshCw size={15} className={valuationLoading ? 'spin' : ''}/>{valuationLoading ? 'Calculating…' : 'Recalculate'}</button>
         </div>
       </div>
       {fairValueOpen && <>
-        <div className="fair-value-controls">
-          <label>AAA bond yield (%)<input type="number" min="4" max="20" step="0.1" value={aaaBondYield} onChange={(event) => setAaaBondYield(event.target.value)}/></label>
-          <label>Margin of safety (%)<input type="number" min="0" max="60" step="1" value={marginOfSafety} onChange={(event) => setMarginOfSafety(event.target.value)}/></label>
-          <button className="secondary-button" onClick={() => void loadValuation()} disabled={valuationLoading}>Apply assumptions</button>
-          <p>AAA bond yield changes the Graham growth formula. Margin of safety changes the buy-below price. Values use the cached statements, so they do not call Yahoo again.</p>
-        </div>
         {valuationError && <div className="inline-error">{valuationError}</div>}
         {valuationDisplayLoading && !currentValuation && <div className="market-data-loading"><span className="spinner"/>Calculating fair value estimates…</div>}
-        {currentValuation?.unavailable && <div className="advanced-placeholder"><p><strong>Not enough data.</strong> No applicable valuation method returned a value for {symbol}. Yahoo Finance did not provide the inputs this stock type needs. Try again later.</p></div>}
-        {currentValuation && !currentValuation.unavailable && <>
-          <div className="fair-value-summary">
-            <article className="fair-value-card fair-value-card-bear"><small>Bear Case</small><strong>{marketCurrency(currentValuation.summary.bearValue)}</strong><p>{currentValuation.summary.bearValue == null && currentValuation.summary.bearNote ? currentValuation.summary.bearNote : 'Growth lower by 3 points and discount rate higher by 1 point, or 25th percentile peer multiples.'}</p></article>
-            <article className="fair-value-card fair-value-card-median"><small><MetricTip metric="baseFairValue">Fair Value (Base)</MetricTip></small><strong>{marketCurrency(currentValuation.summary.baseValue)}</strong><p>{currentValuation.summary.upsidePercent != null ? `${currentValuation.summary.upsidePercent >= 0 ? '+' : ''}${currentValuation.summary.upsidePercent.toFixed(1)}% versus current price ${marketCurrency(currentValuation.currentPrice)}` : 'Weighted average of the applicable methods.'} Weighted average of {currentValuation.summary.methodCount} applicable method(s).</p></article>
-            <article className="fair-value-card fair-value-card-bull"><small>Bull Case</small><strong>{marketCurrency(currentValuation.summary.bullValue)}</strong><p>{currentValuation.summary.bullValue == null && currentValuation.summary.bullNote ? currentValuation.summary.bullNote : 'Growth higher by 3 points and discount rate lower by 1 point, or 75th percentile peer multiples.'}</p></article>
-          </div>
-          <div className="fair-value-meta">
-            <article className={`fair-value-confidence ${currentValuation.summary.confidence.toLowerCase()}`}>
-              <small><MetricTip metric="valuationConfidence">Confidence</MetricTip></small>
-              <strong>{currentValuation.summary.confidence}</strong>
-              <ul>{currentValuation.summary.confidenceReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-            </article>
-            <article className="fair-value-side"><small>Buy Below ({Math.round(currentValuation.summary.marginOfSafetyPercent * 100)}% Margin of Safety)</small><strong>{marketCurrency(currentValuation.summary.buyBelowPrice)}</strong><p>Base fair value minus the margin of safety. Method range {marketCurrency(currentValuation.summary.fairValueLow)} – {marketCurrency(currentValuation.summary.fairValueHigh)}.</p></article>
-            <article className="fair-value-side"><small>Stock Type</small><strong>{stockTypeLabels[currentValuation.classification.type]}</strong><p>{currentValuation.classification.basis}</p></article>
-          </div>
-          <div className="fair-value-methods">
-            {currentValuation.methods.map((method) => <article key={method.key} className={`fair-value-method${method.fairValue == null ? ' empty' : ''}${method.referenceOnly ? ' reference' : ''}`}>
-              <header><h3><MetricTip metric={fairValueGlossaryIds[method.key]}>{method.name}</MetricTip></h3>{method.referenceOnly ? <span className="fair-value-ref">Reference only</span> : method.fairValue == null && <span>Not available</span>}</header>
-              <strong>{marketCurrency(method.fairValue)}</strong>
-              {!method.referenceOnly && method.fairValue != null && <span className="fair-value-method-range">Bear {hasNumber(method.bearValue) ? marketCurrency(method.bearValue) : `not available${method.bearNote ? ` (${method.bearNote})` : ''}`} · Bull {hasNumber(method.bullValue) ? marketCurrency(method.bullValue) : `not available${method.bullNote ? ` (${method.bullNote})` : ''}`}</span>}
-              <p>{method.note ?? method.description}</p>
-            </article>)}
-          </div>
-          <details className="fair-value-details" open>
-            <summary>Assumptions, stock classification and method details</summary>
-            <div className="fair-value-assumptions">
-              <p><strong>Stock classification:</strong> {stockTypeLabels[currentValuation.classification.type]} · sector {currentValuation.classification.sector ?? 'not provided by Yahoo'} · industry {currentValuation.classification.industry ?? 'not provided by Yahoo'}.</p>
-              {currentValuation.inputs && <>
-                <p><strong>Trailing 12-month EPS:</strong> {marketCurrency(currentValuation.inputs.trailingEps)} ({currentValuation.inputs.trailingEpsSource ?? 'not available'}) · growth {hasNumber(currentValuation.inputs.growthRate) ? decimalPercent(currentValuation.inputs.growthRate) : dash}{currentValuation.inputs.growthBasis ? ` (${currentValuation.inputs.growthBasis})` : ''}</p>
-                <p><strong>Normalised free cash flow:</strong> {marketCurrency(currentValuation.inputs.normalisedFreeCashFlow)}{currentValuation.inputs.normalisedFreeCashFlowYears ? ` over ${currentValuation.inputs.normalisedFreeCashFlowYears} years` : ' (not available)'} · average EBITDA {marketCurrency(currentValuation.inputs.normalisedEbitda)}{currentValuation.inputs.normalisedEbitdaYears ? ` over ${currentValuation.inputs.normalisedEbitdaYears} years` : ' (not available)'}</p>
-                <p><strong>Dividend per share:</strong> {marketCurrency(currentValuation.inputs.dividendPerShare)} ({currentValuation.inputs.dividendPerShareBasis ?? 'not available'})</p>
-                <p><strong>Cost of equity:</strong> {currentValuation.inputs.costOfEquityBasis}. <strong>Discount rate:</strong> {currentValuation.inputs.discountRateBasis}. <strong>Terminal growth:</strong> {decimalPercent(currentValuation.inputs.terminalGrowth)}.</p>
-                <p><strong>Peer samples:</strong> P/E {peerSampleLabel(currentValuation.inputs.peerSample.pe)} · P/B {peerSampleLabel(currentValuation.inputs.peerSample.pb)} · EV/EBITDA {peerSampleLabel(currentValuation.inputs.peerSample.evEbitda)}.</p>
-              </>}
-              {currentValuation.peerCoverage && <p><strong>Usable peers:</strong> P/E {currentValuation.peerCoverage.pe ? `${currentValuation.peerCoverage.pe.usable} (${currentValuation.peerCoverage.pe.level})` : 'none'} · P/B {currentValuation.peerCoverage.pb ? `${currentValuation.peerCoverage.pb.usable} (${currentValuation.peerCoverage.pb.level})` : 'none'} · EV/EBITDA {currentValuation.peerCoverage.evEbitda ? `${currentValuation.peerCoverage.evEbitda.usable} (${currentValuation.peerCoverage.evEbitda.level})` : 'none'}. Cached peer pool: {currentValuation.peerCoverage.industryCachedPeers} same-industry and {currentValuation.peerCoverage.sectorCachedPeers} same-sector stocks.</p>}
-              {currentValuation.assumptions && <p><strong>Rate assumptions (as of {currentValuation.assumptions.asOf ?? 'not stated'}):</strong> risk-free {decimalPercent(currentValuation.assumptions.riskFreeRate)} · equity risk premium {decimalPercent(currentValuation.assumptions.equityRiskPremium)} · terminal growth {decimalPercent(currentValuation.assumptions.terminalGrowth)} · long-term growth {decimalPercent(currentValuation.assumptions.longTermGrowth)} · AAA bond yield {decimalPercent(currentValuation.assumptions.aaaBondYield)} · margin of safety {decimalPercent(currentValuation.assumptions.marginOfSafety)}.</p>}
-              {currentValuation.reverseDcf && <p><strong><MetricTip metric="reverseDcf">Reverse DCF</MetricTip>:</strong> {currentValuation.reverseDcf.applicable && currentValuation.reverseDcf.impliedGrowth != null ? `Today's price implies ${decimalPercent(currentValuation.reverseDcf.impliedGrowth)} yearly free cash flow growth. ` : ''}{currentValuation.reverseDcf.note}</p>}
-              {currentValuation.summary.weighting.length > 0 && <p><strong>Base weights:</strong> {currentValuation.summary.weighting.map((item) => `${item.name} ${Math.round(item.weightShare * 100)}%`).join(' · ')}.</p>}
+        {currentValuation && <>
+          {headline?.notEnoughData ? <div className="fair-value-not-enough">
+            <strong>Not enough data</strong>
+            <p>{headline.calculatorPrompt}</p>
+            <button type="button" className="primary-button" onClick={openCalculator}><Calculator size={15}/>Open Fair Value Calculator</button>
+          </div> : headline ? <div className={`fair-value-headline-box ${headline.status}`}>
+            <div>
+              <small>{headline.title} · {headline.status === 'range_only' ? 'Range only' : 'Headline fair value'}</small>
+              <strong>{headline.status === 'range_only' ? `${marketCurrency(headline.low, currentValuation.currency)} – ${marketCurrency(headline.high, currentValuation.currency)}` : marketCurrency(headline.fair, currentValuation.currency)}</strong>
+              <p>{headline.label}{headline.status === 'ok' && hasNumber(headline.upsidePercent) ? ` · ${headline.upsidePercent >= 0 ? '+' : ''}${headline.upsidePercent.toFixed(1)}% versus market price ${marketCurrency(currentValuation.currentPrice, currentValuation.currency)}` : ''}</p>
+              {headline.status === 'range_only' && <p>Only a range is shown. No single value or upside is given.</p>}
             </div>
-            {currentValuation.methods.map((method) => <p key={method.key}><strong>{method.name}:</strong> {method.description}{method.note ? ` ${method.note}` : ''}</p>)}
-            {currentValuation.guidance.map((item) => <p key={item.stockType}><strong>{item.stockType}:</strong> {item.method}</p>)}
+            <div className="fair-headline-side">
+              {headline.confidence && <span className={`fair-confidence-pill ${headline.confidence}`}>Confidence: {headline.confidence.toUpperCase()}{headline.confidenceLabel ? ` · ${headline.confidenceLabel}` : ''}</span>}
+              <span className="fair-headline-note">Skipped levels: {headline.skippedLevels.length === 0 ? 'none' : `${headline.skippedLevels.length}`}</span>
+            </div>
+          </div> : null}
+          {headline && headline.skippedLevels.length > 0 && <div className="fair-value-skipped">
+            <strong>Why earlier levels were skipped</strong>
+            <ul>{headline.skippedLevels.map((item) => <li key={item.level}><b>{item.title}:</b> {item.reason}</li>)}</ul>
+          </div>}
+          <h3 className="fair-value-subheading">Levels checked for the headline</h3>
+          <div className="fair-level-grid">
+            <LevelCheckCard item={currentValuation.levels.level2}/>
+            <LevelCheckCard item={currentValuation.levels.level3}/>
+          </div>
+          <h3 className="fair-value-subheading">Other checks</h3>
+          <div className="fair-level-grid other-checks-grid">
+            {currentValuation.otherChecks.map((item) => <OtherCheckCard key={item.key} item={item}/>)}
+          </div>
+          <details className="fair-value-details">
+            <summary>Notes and rate assumptions</summary>
+            {currentValuation.assumptions?.asOf && <p><strong>Rate assumptions (as of {currentValuation.assumptions.asOf}):</strong> risk-free {decimalPercent(currentValuation.assumptions.riskFreeRate)} · equity risk premium {decimalPercent(currentValuation.assumptions.equityRiskPremium)} · terminal growth {decimalPercent(currentValuation.assumptions.terminalGrowth)} · long-term growth {decimalPercent(currentValuation.assumptions.longTermGrowth)} · AAA bond yield {decimalPercent(currentValuation.assumptions.aaaBondYield)}.</p>}
             {currentValuation.notes.map((note) => <p key={note}>{note}</p>)}
           </details>
         </>}
       </>}
     </section>
 
-    <section className="panel fair-value-calculator-panel">
+    <section className="panel fair-value-calculator-panel" ref={calculatorRef}>
       <PanelToggle title={<>Fair Value Calculator</>} subtitle="Try your own EPS, P/E, book value and P/B · nothing is prefilled and nothing is sent to the server" open={!!sections.calculator} onToggle={() => toggleSection('calculator')} aside={<Calculator size={19}/>}/>
       {sections.calculator && <>
         <div className="fair-value-calculator-grid">

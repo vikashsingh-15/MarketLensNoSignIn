@@ -537,3 +537,62 @@ html[data-theme='dark'] .fair-value-method.reference{background:#151f1a;border-c
 html[data-theme='dark'] .fair-value-method-range{color:#a9bbb3}
 html[data-theme='dark'] .fair-value-method header .fair-value-ref{background:#223029;color:#a9bbb3}
 @media(max-width:900px){.fair-value-meta{grid-template-columns:1fr}}
+
+/* Headline fallback levels, skipped reasons and Other checks */
+.hero-fair-value-meta{font-style:normal;font-size:9px;color:#89938e;font-weight:600;line-height:1.3}
+.fair-value-not-enough{margin:16px 18px 0;padding:18px;border:1px dashed #d3ddd7;border-radius:12px;background:#fbfdfc;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.fair-value-not-enough strong{font-size:18px;color:#172820}
+.fair-value-not-enough p{margin:0;font-size:11px;line-height:1.5;color:#6f7d75}
+.fair-value-headline-box{margin:16px 18px 0;padding:18px;border:1px solid #d7e9df;border-left:4px solid #1f9d69;border-radius:12px;background:#f7fbf9;display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.fair-value-headline-box.range_only{border-left-color:#d5a022}
+.fair-value-headline-box small{display:block;font-size:9px;font-weight:750;letter-spacing:.055em;text-transform:uppercase;color:#75837b}
+.fair-value-headline-box strong{display:block;margin:8px 0 6px;font-size:25px;line-height:1.15;letter-spacing:-.02em;color:#172820}
+.fair-value-headline-box p{margin:4px 0 0;font-size:11px;line-height:1.5;color:#66766e}
+.fair-headline-side{display:flex;flex-direction:column;align-items:flex-end;gap:8px;text-align:right}
+.fair-headline-note{font-size:10px;color:#7d8b84}
+.fair-confidence-pill,.fair-status-pill,.fair-use-pill{display:inline-flex;align-items:center;border-radius:99px;padding:4px 9px;font-size:9px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
+.fair-confidence-pill.high,.fair-status-pill.ok{background:#e7f4ed;color:#167c52}
+.fair-confidence-pill.medium,.fair-status-pill.range_only{background:#fbf3df;color:#93651a}
+.fair-confidence-pill.low,.fair-use-pill.skipped{background:#fbe9e9;color:#b54848}
+.fair-status-pill.not_available{background:#eef1ef;color:#6f7d75}
+.fair-use-pill{background:#f0f4f2;color:#5e6f66}
+.fair-use-pill.used{background:#167c52;color:white}
+.fair-value-skipped{margin:12px 18px 0;padding:12px 14px;border:1px solid #f0ddc4;border-radius:10px;background:#fffaf2;color:#7a5a1f;font-size:10px;line-height:1.5}
+.fair-value-skipped strong{display:block;font-size:11px;color:#7a4d0d;margin-bottom:4px}
+.fair-value-skipped ul{margin:0;padding-left:16px}
+.fair-value-skipped li{margin:3px 0}
+.fair-value-subheading{margin:0;padding:18px 18px 8px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#75837b}
+.fair-level-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:0 18px 16px}
+.other-checks-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.fair-level-card{background:#f7fbf9;border:1px solid #e3ece7;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;min-width:0}
+.fair-level-card.used{border-color:#9dd0b8;box-shadow:0 0 0 1px #cfe8db}
+.fair-level-card.skipped{background:#fbfcfc;border-style:dashed}
+.fair-level-card.level4{background:#f8fbff;border-color:#dbe7f3}
+.fair-level-card header{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.fair-level-card h4{margin:0;font-size:12px;color:#1c2d25}
+.fair-level-card>strong{display:block;margin:9px 0 6px;font-size:19px;letter-spacing:-.01em;color:#172820}
+.fair-level-label{margin:4px 0 0;font-size:10px;line-height:1.4;color:#738078}
+.fair-level-meta{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
+.fair-skipped-reason{margin:6px 0 0;font-size:10px;line-height:1.45;color:#9b5b5b}
+.fair-level-details{margin-top:8px;font-size:10px;line-height:1.5;color:#5b6b62}
+.fair-level-details summary{cursor:pointer;font-weight:750;color:#2e453a}
+.fair-level-details ul{margin:6px 0 0;padding-left:16px}
+.fair-level-details li{margin:2px 0}
+.fair-other-range{margin:4px 0 0;font-size:10px;color:#5e6f66;font-weight:700}
+.fair-other-note{margin:4px 0 0;font-size:10px;line-height:1.45;color:#8a5a18}
+.fair-other-description{margin:6px 0 0;font-size:10px;line-height:1.45;color:#7b8881}
+@media(max-width:760px){.fair-level-grid,.other-checks-grid{grid-template-columns:1fr}.fair-value-headline-box{padding:15px}.fair-headline-side{align-items:flex-start;text-align:left}.fair-value-subheading{padding-inline:16px}.fair-value-not-enough{margin-inline:16px}}
+html[data-theme='dark'] .hero-fair-value-meta{color:#8fa29a}
+html[data-theme='dark'] .fair-value-not-enough,html[data-theme='dark'] .fair-level-card,html[data-theme='dark'] .fair-value-headline-box{background:#18241e;border-color:#2a3a32}
+html[data-theme='dark'] .fair-level-card.used{border-color:#2f8a64;box-shadow:0 0 0 1px #234a3a}
+html[data-theme='dark'] .fair-level-card.level4{background:#17232c;border-color:#2b3f52}
+html[data-theme='dark'] .fair-level-card h4,html[data-theme='dark'] .fair-level-card>strong,html[data-theme='dark'] .fair-value-headline-box strong,html[data-theme='dark'] .fair-value-not-enough strong{color:#eef5f1}
+html[data-theme='dark'] .fair-level-label,html[data-theme='dark'] .fair-level-details,html[data-theme='dark'] .fair-other-description,html[data-theme='dark'] .fair-value-headline-box p,html[data-theme='dark'] .fair-value-not-enough p{color:#a9bbb3}
+html[data-theme='dark'] .fair-other-range{color:#bdd0c7}
+html[data-theme='dark'] .fair-value-skipped{background:#2a2316;border-color:#4a3a1d;color:#e2c48c}
+html[data-theme='dark'] .fair-value-skipped strong{color:#f0d39a}
+html[data-theme='dark'] .fair-confidence-pill.high,html[data-theme='dark'] .fair-status-pill.ok{background:#1d3a2c;color:#5fd3a0}
+html[data-theme='dark'] .fair-confidence-pill.medium,html[data-theme='dark'] .fair-status-pill.range_only{background:#3a311b;color:#e2b64c}
+html[data-theme='dark'] .fair-confidence-pill.low,html[data-theme='dark'] .fair-use-pill.skipped{background:#3a2222;color:#ef8a8a}
+html[data-theme='dark'] .fair-status-pill.not_available,html[data-theme='dark'] .fair-use-pill{background:#223029;color:#a9bbb3}
+html[data-theme='dark'] .fair-use-pill.used{background:#1f9d69;color:white}

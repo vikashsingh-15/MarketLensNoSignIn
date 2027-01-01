@@ -5,6 +5,12 @@ import { MARKET_DATA_TTL, databaseFirstMarketData } from './marketDataCache.serv
 import { textExplicitlyMentionsStock } from '../stock/normalization.service.js';
 import { fetchYahooChartRaw, fetchYahooFundamentalsRaw, fetchYahooQuoteSummaryRaw, searchYahooNewsRaw } from './yahooRaw.service.js';
 import { fetchNseInsiderActivity, fetchScreenerInstitutionalOwnership } from './indianMarketFallback.service.js';
+import { extractOwnersStatementAmounts } from './fairValue.statement.js';
+import {
+  resolveAnnualStatementStandard,
+  resolveCurrentMetricsStandard,
+  type StatementAccountingStandard,
+} from './accountingStandard.js';
 
 const QUOTE_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const FUNDAMENTAL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -511,13 +517,24 @@ async function loadAnnualStatement(stock: Pick<IStock, 'symbol' | 'exchange'>) {
 
 export interface ValuationYear {
   date: Date;
+  // Accounting standard of this annual statement row.
+  accountingStandard: StatementAccountingStandard;
   revenue: number | null;
   netIncome: number | null;
   freeCashFlow: number | null;
   totalDebt: number | null;
   cash: number | null;
   shares: number | null;
+  // Equity attributable to owners of the parent (excludes minority interest).
   equity: number | null;
+  // Equity including minority interest, when reported.
+  equityIncludingMinority?: number | null;
+  // Non-controlling (minority) interest, when reported.
+  minorityInterest?: number | null;
+  // Profit before minority interest, when reported.
+  profitIncludingMinority?: number | null;
+  // Profit attributable to minority interest, when reported.
+  minorityProfit?: number | null;
   interestExpense: number | null;
   pretaxIncome: number | null;
   taxProvision: number | null;
@@ -540,21 +557,28 @@ export async function loadValuationHistory(stock: Pick<IStock, 'symbol' | 'excha
         const parsed = statementNumber(value);
         return parsed == null ? null : parsed * inrRate;
       };
+      const accountingStandard = resolveAnnualStatementStandard(yahooSymbol);
       const years = raw.map((row): ValuationYear | null => {
         const date = row.date instanceof Date ? row.date : new Date(String(row.date));
         if (!Number.isFinite(date.getTime())) return null;
-        const shares = statementNumber(row.ordinarySharesNumber) ?? statementNumber(row.shareIssued);
+        const owners = extractOwnersStatementAmounts(row, money, accountingStandard);
+        const shares = owners.shares;
         const operatingCashFlow = money(row.operatingCashFlow);
         const capitalExpenditure = money(row.capitalExpenditure);
         const year: ValuationYear = {
           date,
+          accountingStandard: owners.accountingStandard,
           revenue: money(row.totalRevenue) ?? money(row.operatingRevenue),
-          netIncome: money(row.netIncomeCommonStockholders) ?? money(row.netIncome),
+          netIncome: owners.profitToOwners,
           freeCashFlow: money(row.freeCashFlow) ?? (operatingCashFlow != null && capitalExpenditure != null ? operatingCashFlow + capitalExpenditure : null),
           totalDebt: money(row.totalDebt),
           cash: money(row.cashCashEquivalentsAndShortTermInvestments) ?? money(row.cashAndCashEquivalents),
-          shares: shares != null && shares > 0 ? shares : null,
-          equity: money(row.stockholdersEquity) ?? money(row.commonStockEquity),
+          shares,
+          equity: owners.ownersEquity,
+          equityIncludingMinority: owners.equityIncludingMinority,
+          minorityInterest: owners.minorityInterest,
+          profitIncludingMinority: owners.profitIncludingMinority,
+          minorityProfit: owners.minorityProfit,
           interestExpense: money(row.interestExpense),
           pretaxIncome: money(row.pretaxIncome),
           taxProvision: money(row.taxProvision),
@@ -569,7 +593,7 @@ export async function loadValuationHistory(stock: Pick<IStock, 'symbol' | 'excha
       }).filter((year): year is ValuationYear => year != null)
         .sort((a, b) => a.date.getTime() - b.date.getTime());
       if (years.length === 0) throw new Error(`No annual statements available for ${yahooSymbol}`);
-      return { yahooSymbol, currency, years };
+      return { yahooSymbol, currency, years, accountingStandard };
     } catch (error) { lastError = error; }
   }
   throw lastError instanceof Error ? lastError : new Error(`Yahoo Finance statements unavailable for ${stock.symbol}`);
@@ -661,6 +685,7 @@ async function loadStatementFundamentals(stock: Pick<IStock, 'symbol' | 'exchang
 // values and multiples on the current basis.
 export interface YahooPeerTargetSnapshot {
   yahooSymbol: string;
+  accountingStandard: StatementAccountingStandard;
   sector: string | null;
   industry: string | null;
   currency: string;
@@ -669,6 +694,7 @@ export interface YahooPeerTargetSnapshot {
   trailingEps: number | null;
   priceToBook: number | null;
   bookValuePerShare: number | null;
+  marketCap: number | null;
 }
 
 export async function loadYahooPeerTarget(stock: Pick<IStock, 'symbol' | 'exchange'>): Promise<YahooPeerTargetSnapshot> {
@@ -682,13 +708,28 @@ export async function loadYahooPeerTarget(stock: Pick<IStock, 'symbol' | 'exchan
   const industry = typeof profile?.industry === 'string' && profile.industry.trim() ? profile.industry.trim() : null;
   const currency = String(price?.currency || summary?.currency || financial?.financialCurrency || 'INR').toUpperCase();
   const currentPrice = numberOrNull(price?.regularMarketPrice ?? financial?.currentPrice);
+  const sharesOutstanding = numberOrNull(statistics?.sharesOutstanding);
+  const marketCap = numberOrNull(price?.marketCap ?? summary?.marketCap)
+    ?? (currentPrice != null && sharesOutstanding != null && sharesOutstanding > 0 ? currentPrice * sharesOutstanding : null);
   const trailingPE = numberOrNull(summary?.trailingPE);
   const priceToBook = numberOrNull(statistics?.priceToBook);
   const reportedEps = numberOrNull(statistics?.trailingEps);
   const reportedBookValue = numberOrNull(statistics?.bookValue);
   const trailingEps = reportedEps ?? (currentPrice != null && trailingPE != null && trailingPE > 0 ? currentPrice / trailingPE : null);
   const bookValuePerShare = reportedBookValue ?? (currentPrice != null && priceToBook != null && priceToBook > 0 ? currentPrice / priceToBook : null);
-  return { yahooSymbol, sector, industry, currency, currentPrice, trailingPE, trailingEps, priceToBook, bookValuePerShare };
+  return {
+    yahooSymbol,
+    accountingStandard: resolveCurrentMetricsStandard(yahooSymbol),
+    sector,
+    industry,
+    currency,
+    currentPrice,
+    trailingPE,
+    trailingEps,
+    priceToBook,
+    bookValuePerShare,
+    marketCap,
+  };
 }
 
 export async function getCoreMarketData(stock: Pick<IStock, 'symbol' | 'exchange'>) {

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "test": "tsc --outDir .codex-build --rootDir src && node --test .codex-build/services/stock/nseStock.service.test.js .codex-build/services/stock/normalization.service.test.js .codex-build/services/news/newsSentiment.service.test.js .codex-build/services/recommendation/analytics.service.test.js .codex-build/services/broker/normalization.service.test.js .codex-build/services/market/valuation.service.test.js .codex-build/services/market/fairValue.level1.test.js .codex-build/services/market/fairValue.level2.test.js .codex-build/services/market/fairValue.level3.test.js .codex-build/services/market/fairValue.level4.test.js",
+    "test": "tsc --outDir .codex-build --rootDir src && node --test .codex-build/services/stock/nseStock.service.test.js .codex-build/services/stock/normalization.service.test.js .codex-build/services/news/newsSentiment.service.test.js .codex-build/services/recommendation/analytics.service.test.js .codex-build/services/broker/normalization.service.test.js .codex-build/services/market/valuation.service.test.js .codex-build/services/market/fairValue.level1.test.js .codex-build/services/market/fairValue.level2.test.js .codex-build/services/market/fairValue.level3.test.js .codex-build/services/market/fairValue.level4.test.js .codex-build/services/market/fairValue.statement.test.js .codex-build/services/market/fairValue.chain.test.js .codex-build/services/market/accountingStandard.test.js",
     "build": "tsc",
     "start": "node dist/server.js",
     "init:data": "npm run build && node dist/setup/referenceData.js",

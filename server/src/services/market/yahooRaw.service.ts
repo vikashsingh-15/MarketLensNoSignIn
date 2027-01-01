@@ -140,6 +140,7 @@ const FUNDAMENTAL_FIELDS = [
   'CurrentAssets', 'CurrentLiabilities', 'OperatingCashFlow', 'CapitalExpenditure',
   'FreeCashFlow', 'InvestedCapital', 'InterestExpense', 'PretaxIncome', 'TaxProvision',
   'TotalAssets', 'GrossProfit', 'Inventory',
+  'MinorityInterest', 'TotalEquityGrossMinorityInterest', 'NetIncomeIncludingNoncontrollingInterests',
 ];
 
 // Plain fetch to Yahoo's fundamentals timeseries endpoint. It needs no crumb.
@@ -319,6 +320,7 @@ export interface RawYahooScreenerQuote {
   priceToBook: number | null;
   eps: number | null;
   bookValue: number | null;
+  marketCap: number | null;
 }
 
 // Lists equities in one Yahoo industry for one region (default India).
@@ -365,6 +367,7 @@ export async function fetchYahooScreenerIndustryRaw(industry: string, region = '
         priceToBook: finiteOrNull(quote.priceToBook),
         eps: finiteOrNull(quote.epsTrailingTwelveMonths),
         bookValue: finiteOrNull(quote.bookValue),
+        marketCap: finiteOrNull(quote.marketCap) ?? finiteOrNull(quote.intradayMarketCap),
       });
     }
     const total = typeof result.total === 'number' ? result.total : page.length;

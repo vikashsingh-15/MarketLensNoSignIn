@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeLevel1 } from './fairValue.level1.js';
 import { computeLevel2, prepareLevel2Inputs, type Level2RawFundamental } from './fairValue.level2.js';
+import type { StatementAccountingStandard } from './accountingStandard.js';
 
 const NOW = '2026-12-31';
 
@@ -25,7 +26,8 @@ const rawPoint = (
   bookValuePerShare: number | null,
   shares: number | null,
   publishedAt: string | null = null,
-): Level2RawFundamental => ({ periodEnd, eps, bookValuePerShare, shares, publishedAt });
+  accountingStandard: StatementAccountingStandard = 'ind_as',
+): Level2RawFundamental => ({ periodEnd, eps, bookValuePerShare, shares, publishedAt, accountingStandard });
 
 const oldPoint = (shares = 100) => rawPoint('2020-03-31', 10, 40, shares, '2021-06-29');
 const freshPoint = (publishedAt: string | null = '2026-10-15', eps = 10, bookValuePerShare = 40, shares = 100) =>
@@ -69,6 +71,73 @@ test('35 months is not enough and 36 months works; level is 2 and confidence is 
   // Level 2 caps the same high confidence at medium.
   assert.equal(months36.confidence, 'medium');
   assert.ok(months36.reasons.some((reason) => reason.includes('capped from high')));
+  assert.ok(months36.reasons.some((reason) => reason.includes('Accounting standard: Indian Accounting Standards (Ind AS)')));
+});
+
+test('unknown, mixed or non-Indian accounting standards return not_available for Level 2', () => {
+  const base = {
+    dailyPrices: priceSeries(monthEnds(36), 200),
+    splits: [],
+    now: NOW,
+  };
+  for (const standard of ['unknown', 'mixed', 'us_gaap', 'ifrs'] as StatementAccountingStandard[]) {
+    const result = computeLevel2({
+      ...base,
+      fundamentals: [
+        { ...oldPoint(), accountingStandard: standard },
+        { ...freshPoint(), accountingStandard: standard },
+      ],
+    });
+    assert.equal(result.level, 'LEVEL_2');
+    assert.equal(result.status, 'not_available');
+    assert.equal(result.fair, null);
+    assert.equal(result.low, null);
+    assert.equal(result.high, null);
+    assert.equal(result.confidence, null);
+    assert.ok(result.reasons.some((reason) => reason.includes('Level 2 returns not_available')));
+    if (standard === 'us_gaap') assert.ok(result.reasons.some((reason) => reason.includes('U.S. GAAP')));
+    if (standard === 'ifrs') assert.ok(result.reasons.some((reason) => reason.includes('IFRS')));
+    if (standard === 'mixed') assert.ok(result.reasons.some((reason) => reason.includes('mix accounting standards')));
+    if (standard === 'unknown') assert.ok(result.reasons.some((reason) => reason.includes('unknown accounting standard')));
+  }
+
+  // Past and current annual statements must use one standard, not a mix of Indian standards.
+  const mixedYears = computeLevel2({
+    ...base,
+    fundamentals: [
+      { ...oldPoint(), accountingStandard: 'ind_as' },
+      { ...freshPoint(), accountingStandard: 'indian_gaap' },
+    ],
+  });
+  assert.equal(mixedYears.status, 'not_available');
+  assert.ok(mixedYears.reasons.some((reason) => reason.includes('mix accounting standards')));
+});
+
+test('unverified NSE/BSE stock in INR is allowed with Low confidence and label; US-listed or non-INR is rejected', () => {
+  const base = {
+    dailyPrices: priceSeries(monthEnds(36), 200),
+    splits: [],
+    now: NOW,
+  };
+  const unverifiedFundamentals = [
+    { ...oldPoint(), accountingStandard: 'unknown' as StatementAccountingStandard },
+    { ...freshPoint(), accountingStandard: 'unknown' as StatementAccountingStandard },
+  ];
+  const allowed = computeLevel2({ ...base, symbol: 'ITC', statementCurrency: 'INR', fundamentals: unverifiedFundamentals });
+  assert.equal(allowed.status, 'ok');
+  assert.equal(allowed.confidence, 'low');
+  assert.equal(allowed.confidenceLabel, 'Accounting standard not verified');
+  assert.ok(allowed.reasons.some((reason) => reason.includes('Accounting standard not verified')));
+
+  // A company with a US listing is not allowed even when the rows look unverified.
+  const usListed = computeLevel2({ ...base, symbol: 'DRREDDY', statementCurrency: 'INR', fundamentals: unverifiedFundamentals });
+  assert.equal(usListed.status, 'not_available');
+  assert.ok(usListed.reasons.some((reason) => reason.includes('US listing')));
+
+  // Non-INR statements look mixed, so the unverified allowance is not allowed.
+  const usd = computeLevel2({ ...base, symbol: 'ITC', statementCurrency: 'USD', fundamentals: unverifiedFundamentals });
+  assert.equal(usd.status, 'not_available');
+  assert.ok(usd.reasons.some((reason) => reason.includes('USD')));
 });
 
 test('results are used only from the publish date; unknown publish date uses period end plus 90 days', () => {
@@ -202,6 +271,41 @@ test('unclear share or price moves around a split return not_available', () => {
   });
   assert.equal(missingShares.ok, false);
   if (!missingShares.ok) assert.ok(missingShares.reason.includes('are missing'));
+});
+
+test('confidence drops to low when Level 2 fair value differs from usable Level 3 by over 50%', () => {
+  const base = {
+    dailyPrices: priceSeries(monthEnds(36), 200),
+    fundamentals: [oldPoint(), freshPoint()],
+    splits: [],
+    now: NOW,
+  };
+  // Base Level 2 fair value is 200 with medium confidence.
+  const within = computeLevel2(base, { status: 'ok', fair: 400, low: 300, high: 500 });
+  assert.equal(within.fair, 200);
+  // 200 vs 400 is exactly 50% of 400, not more than 50%: no change.
+  assert.equal(within.confidence, 'medium');
+
+  const far = computeLevel2(base, { status: 'ok', fair: 133, low: 100, high: 150 });
+  assert.equal(far.confidence, 'low');
+  assert.ok(far.reasons.some((reason) => reason.includes('differs from the Level 3 fair value 133.00')));
+
+  const farOk = computeLevel2(base, { status: 'ok', fair: 50, low: 40, high: 60 });
+  assert.equal(farOk.confidence, 'low');
+  assert.ok(farOk.reasons.some((reason) => reason.includes('by 300.0%, over 50%, so confidence is low')));
+
+  // range_only uses the nearest end: 100-120, nearest end to 200 is 120.
+  const rangeFar = computeLevel2(base, { status: 'range_only', fair: null, low: 100, high: 120 });
+  assert.equal(rangeFar.confidence, 'low');
+  assert.ok(rangeFar.reasons.some((reason) => reason.includes('nearest end of the Level 3 range 100.00-120.00 (120.00)')));
+
+  // range 150-250: nearest end to 200 is 150. Difference 50 / 150 = 33.3%, so no change.
+  const rangeNear = computeLevel2(base, { status: 'range_only', fair: null, low: 150, high: 250 });
+  assert.equal(rangeNear.confidence, 'medium');
+
+  // A Level 3 result with no value does not change confidence.
+  const unavailable = computeLevel2(base, { status: 'not_available', fair: null, low: null, high: null });
+  assert.equal(unavailable.confidence, 'medium');
 });
 
 test('only one ratio valid still works at 36 months and keeps confidence low', () => {

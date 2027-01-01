@@ -19,5 +19,8 @@ export interface FairValueLevelResult {
   high: number | null;
   level: string;
   confidence: FairValueConfidence | null;
+  // Extra label that must stay with the result, for example when the
+  // accounting standard is not verified.
+  confidenceLabel?: string | null;
   reasons: string[];
 }

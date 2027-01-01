@@ -1,6 +1,7 @@
 import { fetchYahooChartRaw } from './yahooRaw.service.js';
 import { loadValuationHistory, yahooCandidates } from './yahooFinance.service.js';
 import type { Level2Input } from './fairValue.level2.js';
+import type { StatementAccountingStandard } from './accountingStandard.js';
 
 // Builds Level 2 input from existing Yahoo Finance data only:
 // - daily split-adjusted closes and split/bonus events from the chart endpoint,
@@ -10,9 +11,17 @@ import type { Level2Input } from './fairValue.level2.js';
 
 export interface Level2StatementYear {
   periodEnd: string;
+  // Accounting standard of this annual statement.
+  accountingStandard: StatementAccountingStandard;
+  // Profit attributable to owners of the parent.
   netIncome: number | null;
+  // Equity attributable to owners of the parent.
   equity: number | null;
   shares: number | null;
+  equityIncludingMinority: number | null;
+  minorityInterest: number | null;
+  profitIncludingMinority: number | null;
+  minorityProfit: number | null;
 }
 
 export interface Level2LoadedData extends Level2Input {
@@ -55,17 +64,32 @@ export async function loadLevel2InputFromYahoo(
   }));
   const statementYears: Level2StatementYear[] = history.years.map((year) => ({
     periodEnd: isoDay(year.date),
+    accountingStandard: year.accountingStandard,
     netIncome: year.netIncome,
     equity: year.equity,
     shares: positive(year.shares) ? year.shares : null,
+    equityIncludingMinority: year.equityIncludingMinority ?? null,
+    minorityInterest: year.minorityInterest ?? null,
+    profitIncludingMinority: year.profitIncludingMinority ?? null,
+    minorityProfit: year.minorityProfit ?? null,
   }));
   const fundamentals = statementYears.map((year) => ({
     periodEnd: year.periodEnd,
     publishedAt: null,
+    accountingStandard: year.accountingStandard,
     eps: year.shares != null && year.netIncome != null ? year.netIncome / year.shares : null,
     bookValuePerShare: year.shares != null && year.equity != null ? year.equity / year.shares : null,
     shares: year.shares,
   }));
 
-  return { yahooSymbol, dailyPrices, splits, fundamentals, statementYears, now };
+  return {
+    yahooSymbol,
+    dailyPrices,
+    splits,
+    fundamentals,
+    statementYears,
+    symbol: stock.symbol,
+    statementCurrency: history.currency,
+    now,
+  };
 }

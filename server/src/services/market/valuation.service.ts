@@ -1182,8 +1182,7 @@ function withAssumptions<T extends ValuationBase>(base: T, assumptions: Valuatio
   } as T;
 }
 
-async function loadBaseValuation(stock: Pick<IStock, 'symbol' | 'exchange'>) {
-  return databaseFirstMarketData(stock, 'VALUATION', async () => {
+export async function loadBaseValuationUncached(stock: Pick<IStock, 'symbol' | 'exchange'>) {
     const [core, history, beta] = await Promise.all([
       getCoreMarketData(stock),
       loadValuationHistory(stock).catch(() => null),
@@ -1292,7 +1291,10 @@ async function loadBaseValuation(stock: Pick<IStock, 'symbol' | 'exchange'>) {
       },
       guidance: VALUATION_GUIDANCE,
     };
-  }, FUNDAMENTAL_MAX_STALE_MS, (data) => data.unavailable ? DEGRADED_FALLBACK_TTL_MS : MARKET_DATA_TTL.VALUATION);
+}
+
+async function loadBaseValuation(stock: Pick<IStock, 'symbol' | 'exchange'>) {
+  return databaseFirstMarketData(stock, 'VALUATION', () => loadBaseValuationUncached(stock), FUNDAMENTAL_MAX_STALE_MS, (data) => data.unavailable ? DEGRADED_FALLBACK_TTL_MS : MARKET_DATA_TTL.VALUATION);
 }
 
 export async function getStockValuation(

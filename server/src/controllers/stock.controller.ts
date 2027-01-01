@@ -5,7 +5,7 @@ import { getStockAnalytics } from '../services/recommendation/analytics.service.
 import { getRecommendationDateRange } from '../utils/recommendationDate.js';
 import { addCalendarEventHints, type StockCarrier } from '../services/calendar/eventIndicator.service.js';
 import { getAdvancedMarketData, getCoreMarketData } from '../services/market/yahooFinance.service.js';
-import { getStockValuation, parseValuationAssumptions } from '../services/market/valuation.service.js';
+import { getStockFairValue } from '../services/market/fairValue.service.js';
 import { getStockNewsSentiment } from '../services/news/newsSentiment.service.js';
 
 const normalizedSymbol = (value: unknown) => String(value).trim().toUpperCase();
@@ -88,11 +88,9 @@ export async function stockMarketData(req: Request, res: Response) {
 }
 
 export async function stockValuation(req: Request, res: Response) {
-  const assumptions = parseValuationAssumptions(req.query);
-  if (!assumptions.ok) return res.status(400).json({ message: assumptions.message });
   const stock = await Stock.findOne(activeSymbolQuery(req.params.symbol)).lean();
   if (!stock) return res.status(404).json({ message: 'Stock not found' });
-  try { res.json(await getStockValuation(stock, assumptions.value)); }
+  try { res.json(await getStockFairValue(stock)); }
   catch (error) {
     console.warn(`Fair value estimate failed for ${stock.symbol}:`, error instanceof Error ? error.message : error);
     res.status(502).json({ message: `Fair value estimates are temporarily unavailable for ${stock.symbol}` });

@@ -1,6 +1,7 @@
 import { fetchYahooScreenerIndustryRaw } from './yahooRaw.service.js';
 import { loadYahooPeerTarget } from './yahooFinance.service.js';
 import { level3SymbolBase, type Level3Input, type Level3Peer } from './fairValue.level3.js';
+import { resolveCurrentMetricsStandard } from './accountingStandard.js';
 
 // Builds Level 3 input from existing Yahoo Finance data only:
 // - the stock's industry, trailing EPS and book value per share from quoteSummary,
@@ -9,6 +10,7 @@ import { level3SymbolBase, type Level3Input, type Level3Peer } from './fairValue
 
 export interface Level3LoadedData extends Level3Input {
   yahooSymbol: string;
+  currentPrice: number | null;
   screenerIndustry: string;
   screenerRowCount: number;
 }
@@ -26,9 +28,18 @@ export async function loadLevel3InputFromYahoo(
 
   if (!target.industry) {
     return {
-      target: { symbol: stock.symbol, industry: null, eps: target.trailingEps, bookValuePerShare: target.bookValuePerShare },
+      target: {
+        symbol: stock.symbol,
+        industry: null,
+        marketCap: target.marketCap,
+        eps: target.trailingEps,
+        bookValuePerShare: target.bookValuePerShare,
+        accountingStandard: target.accountingStandard,
+        currency: target.currency,
+      },
       peers: [],
       yahooSymbol: target.yahooSymbol,
+      currentPrice: target.currentPrice,
       screenerIndustry: '',
       screenerRowCount: 0,
       now,
@@ -50,18 +61,29 @@ export async function loadLevel3InputFromYahoo(
     const pb = positive(row.priceToBook)
       ? row.priceToBook
       : positive(row.price) && positive(row.bookValue) ? row.price / row.bookValue : null;
-    peers.push({ symbol: row.symbol, industry: target.industry, pe, pb });
+    peers.push({
+      symbol: row.symbol,
+      industry: target.industry,
+      pe,
+      pb,
+      marketCap: row.marketCap,
+      accountingStandard: resolveCurrentMetricsStandard(row.symbol),
+    });
   }
 
   return {
     target: {
       symbol: stock.symbol,
       industry: target.industry,
+      marketCap: target.marketCap,
       eps: target.trailingEps,
       bookValuePerShare: target.bookValuePerShare,
+      accountingStandard: target.accountingStandard,
+      currency: target.currency,
     },
     peers,
     yahooSymbol: target.yahooSymbol,
+    currentPrice: target.currentPrice,
     screenerIndustry,
     screenerRowCount: rows.length,
     now,

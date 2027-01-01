@@ -1,4 +1,11 @@
 import { percentile } from './fairValue.level1.js';
+import {
+  ACCOUNTING_STANDARD_LABELS,
+  ACCOUNTING_STANDARD_NOT_VERIFIED_LABEL,
+  assessAccountingStandard,
+  isUnverifiedStandardAllowed,
+  type StatementAccountingStandard,
+} from './accountingStandard.js';
 import type { FairValueLevelResult } from './fairValue.types.js';
 
 // Level 3: similar companies (peers) in the same industry.
@@ -24,22 +31,36 @@ export const LEVEL3_MIN_PEERS = 5;
 export const LEVEL3_IQR_LIMIT = 1.5;
 export const LEVEL3_PE_BOUNDS = { min: 0.5, max: 150 };
 export const LEVEL3_PB_BOUNDS = { min: 0.1, max: 30 };
+// Keep only peers whose market value is within 0.25x to 4x of the stock's
+// market value.
+export const LEVEL3_MARKET_VALUE_MIN_RATIO = 0.25;
+export const LEVEL3_MARKET_VALUE_MAX_RATIO = 4;
 
 export interface Level3Peer {
   symbol: string;
   industry: string | null;
   pe: number | null;
   pb: number | null;
+  // Market value (market capitalisation) in INR.
+  marketCap: number | null;
+  // Accounting standard of the peer's current EPS and book value.
+  accountingStandard: StatementAccountingStandard;
 }
 
 export interface Level3Input {
   target: {
     symbol: string;
     industry: string | null;
+    // Market value (market capitalisation) in INR.
+    marketCap: number | null;
     // Current trailing 12-month EPS in INR.
     eps: number | null;
     // Current book value per share in INR.
     bookValuePerShare: number | null;
+    // Accounting standard of the current trailing EPS and book value per share.
+    accountingStandard: StatementAccountingStandard;
+    // Trading currency, used to reject an unverified standard when it is not INR.
+    currency?: string | null;
   };
   peers: Level3Peer[];
   now?: string | Date;
@@ -60,6 +81,15 @@ export function normalizeLevel3Industry(value: string | null | undefined): strin
 // Symbol without a market suffix, so the stock cannot be used as its own peer.
 export function level3SymbolBase(symbol: string): string {
   return symbol.trim().toUpperCase().replace(/\.(NS|BO)$/, '');
+}
+
+// Keep peers inside 0.25x to 4x of the stock's market value.
+export function filterLevel3ByMarketValue(peers: Level3Peer[], targetMarketCap: number | null): Level3Peer[] {
+  if (!isPositive(targetMarketCap)) return [];
+  const min = targetMarketCap * LEVEL3_MARKET_VALUE_MIN_RATIO;
+  const max = targetMarketCap * LEVEL3_MARKET_VALUE_MAX_RATIO;
+  return peers.filter((peer) =>
+    isPositive(peer.marketCap) && peer.marketCap >= min && peer.marketCap <= max);
 }
 
 // Keep positive values inside the fixed bounds, then apply the Tukey fences.
@@ -108,6 +138,49 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
   const targetSymbol = level3SymbolBase(target.symbol);
   const reasons: string[] = [];
 
+  // The target's current EPS and book value must be on one Indian standard.
+  // An unverified standard is allowed only for NSE/BSE stocks without a US
+  // listing and with INR amounts.
+  const targetStandard = target.accountingStandard ?? 'unknown';
+  const assessment = assessAccountingStandard({
+    symbol: target.symbol,
+    standard: targetStandard,
+    currency: target.currency,
+    levelName: 'Level 3',
+    subject: 'The current trailing EPS and book value per share',
+  });
+  if (!assessment.allowed) {
+    return {
+      status: 'not_available',
+      fair: null,
+      low: null,
+      high: null,
+      level,
+      confidence: null,
+      reasons: [assessment.reason!],
+    };
+  }
+  const targetUnverified = assessment.unverified;
+  if (targetUnverified) {
+    reasons.push(assessment.reason!);
+    reasons.push(`Accounting standard: ${ACCOUNTING_STANDARD_NOT_VERIFIED_LABEL} for the target current metrics and all used peers.`);
+  } else {
+    reasons.push(`Accounting standard: ${ACCOUNTING_STANDARD_LABELS[targetStandard]} for the target current metrics and all used peers.`);
+  }
+
+  const finalize = (result: FairValueLevelResult): FairValueLevelResult => {
+    if (!targetUnverified) return result;
+    return {
+      ...result,
+      confidence: 'low',
+      confidenceLabel: ACCOUNTING_STANDARD_NOT_VERIFIED_LABEL,
+      reasons: [
+        ...result.reasons,
+        `Confidence is low and the result is labelled "${ACCOUNTING_STANDARD_NOT_VERIFIED_LABEL}" because the accounting standard is not verified.`,
+      ],
+    };
+  };
+
   if (!targetIndustry) {
     return {
       status: 'not_available',
@@ -120,6 +193,20 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
     };
   }
 
+  if (!isPositive(target.marketCap)) {
+    return {
+      status: 'not_available',
+      fair: null,
+      low: null,
+      high: null,
+      level,
+      confidence: null,
+      reasons: ['The market value of this stock is missing, so peers cannot be limited to 0.25x to 4x of it.'],
+    };
+  }
+
+  reasons.push(`Target inputs: trailing EPS ${isPositive(target.eps) ? round2(target.eps).toFixed(2) : 'missing or not positive'}, book value per share ${isPositive(target.bookValuePerShare) ? round2(target.bookValuePerShare).toFixed(2) : 'missing or not positive'} (Yahoo latest quarter).`);
+
   // Same industry only. Never use unrelated companies or the stock itself.
   const sameIndustry = input.peers.filter((peer) =>
     typeof peer?.symbol === 'string'
@@ -127,10 +214,56 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
     && normalizeLevel3Industry(peer.industry) === targetIndustry);
   const sameIndustryLabel = sameIndustry.length;
 
-  const pePositive = sameIndustry.filter((peer) => isPositive(peer.pe)).length;
-  const pbPositive = sameIndustry.filter((peer) => isPositive(peer.pb)).length;
-  const peMultiples = filterLevel3Multiples(sameIndustry.map((peer) => peer.pe), LEVEL3_PE_BOUNDS);
-  const pbMultiples = filterLevel3Multiples(sameIndustry.map((peer) => peer.pb), LEVEL3_PB_BOUNDS);
+  // Use only peers on the same accounting standard as the target. When the
+  // target standard is unverified, peers must also be unverified NSE/BSE
+  // companies without a US listing. Mixed and other standards are excluded so
+  // peer multiples are not mixed.
+  const peerStandard = (peer: Level3Peer) => peer.accountingStandard ?? 'unknown';
+  const peerAllowed = (peer: Level3Peer) => targetUnverified
+    ? peerStandard(peer) === 'unknown' && isUnverifiedStandardAllowed(peer.symbol)
+    : peerStandard(peer) === targetStandard;
+  const sameStandardPeers = sameIndustry.filter(peerAllowed);
+  const excludedByStandard = sameIndustry.filter((peer) => !peerAllowed(peer));
+  if (excludedByStandard.length > 0) {
+    const shown = excludedByStandard.slice(0, 8);
+    const more = excludedByStandard.length - shown.length;
+    const excludedList = shown
+      .map((peer) => `${level3SymbolBase(peer.symbol)} (${ACCOUNTING_STANDARD_LABELS[peerStandard(peer)]})`)
+      .join(', ');
+    const expected = targetUnverified
+      ? `${ACCOUNTING_STANDARD_NOT_VERIFIED_LABEL} without a US listing`
+      : ACCOUNTING_STANDARD_LABELS[targetStandard];
+    reasons.push(`Accounting standard filter: excluded ${excludedByStandard.length} same-industry peer(s) that do not use ${expected}: ${excludedList}${more > 0 ? `, and ${more} more` : ''}.`);
+  }
+
+  // Keep peers within 0.25x to 4x of the stock's market value.
+  const valuePeers = filterLevel3ByMarketValue(sameStandardPeers, target.marketCap);
+  const inCrore = (value: number) => (value / 1e7).toFixed(0);
+  const keptList = valuePeers
+    .map((peer) => `${level3SymbolBase(peer.symbol)} (INR ${inCrore(peer.marketCap!)} cr)`)
+    .join(', ');
+  reasons.push(`Market value filter: kept ${valuePeers.length} same-industry peers within 0.25x to 4x of the stock's market value (INR ${inCrore(target.marketCap)} cr)${keptList ? `: ${keptList}` : ' (none)'}.`);
+
+  if (valuePeers.length < LEVEL3_MIN_PEERS) {
+    if (sameIndustryLabel === 0) {
+      reasons.push(`No other company in the same industry (${target.industry}) was found.`);
+    }
+    reasons.push(`Only ${valuePeers.length} same-industry peers are within 0.25x to 4x of the stock's market value; at least ${LEVEL3_MIN_PEERS} are needed.`);
+    return {
+      status: 'not_available',
+      fair: null,
+      low: null,
+      high: null,
+      level,
+      confidence: null,
+      reasons,
+    };
+  }
+
+  const pePositive = valuePeers.filter((peer) => isPositive(peer.pe)).length;
+  const pbPositive = valuePeers.filter((peer) => isPositive(peer.pb)).length;
+  const peMultiples = filterLevel3Multiples(valuePeers.map((peer) => peer.pe), LEVEL3_PE_BOUNDS);
+  const pbMultiples = filterLevel3Multiples(valuePeers.map((peer) => peer.pb), LEVEL3_PB_BOUNDS);
 
   const eps = isPositive(target.eps) ? target.eps : null;
   const bookValuePerShare = isPositive(target.bookValuePerShare) ? target.bookValuePerShare : null;
@@ -141,27 +274,24 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
 
   if (!peUsable) {
     if (pePositive < LEVEL3_MIN_PEERS) {
-      reasons.push(`P/E has ${pePositive} same-industry peers with a positive value; it needs at least ${LEVEL3_MIN_PEERS}.`);
+      reasons.push(`P/E has ${pePositive} peers inside the market value limit with a positive value; it needs at least ${LEVEL3_MIN_PEERS}.`);
     } else if (!peEnough) {
-      reasons.push(`P/E has ${pePositive} same-industry peers with a positive value, but only ${peMultiples.length} remain after removing extreme values; it needs at least ${LEVEL3_MIN_PEERS}.`);
+      reasons.push(`P/E has ${pePositive} peers inside the market value limit with a positive value, but only ${peMultiples.length} remain after removing extreme values; it needs at least ${LEVEL3_MIN_PEERS}.`);
     } else {
       reasons.push('P/E has enough peers, but the current EPS is missing or not positive.');
     }
   }
   if (!pbUsable) {
     if (pbPositive < LEVEL3_MIN_PEERS) {
-      reasons.push(`P/B has ${pbPositive} same-industry peers with a positive value; it needs at least ${LEVEL3_MIN_PEERS}.`);
+      reasons.push(`P/B has ${pbPositive} peers inside the market value limit with a positive value; it needs at least ${LEVEL3_MIN_PEERS}.`);
     } else if (!pbEnough) {
-      reasons.push(`P/B has ${pbPositive} same-industry peers with a positive value, but only ${pbMultiples.length} remain after removing extreme values; it needs at least ${LEVEL3_MIN_PEERS}.`);
+      reasons.push(`P/B has ${pbPositive} peers inside the market value limit with a positive value, but only ${pbMultiples.length} remain after removing extreme values; it needs at least ${LEVEL3_MIN_PEERS}.`);
     } else {
       reasons.push('P/B has enough peers, but the current book value per share is missing or not positive.');
     }
   }
 
   if (!peUsable && !pbUsable) {
-    if (sameIndustryLabel === 0) {
-      reasons.push(`No other company in the same industry (${target.industry}) was found.`);
-    }
     return {
       status: 'not_available',
       fair: null,
@@ -176,10 +306,10 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
   const peStats = peUsable ? ratioStats(peMultiples, eps!) : null;
   const pbStats = pbUsable ? ratioStats(pbMultiples, bookValuePerShare!) : null;
   if (peStats) {
-    reasons.push(`P/E: ${peStats.values} same-industry peers after removing extreme values (${pePositive} positive before the limit), median ${peStats.p50.toFixed(2)}x, 25th-75th ${peStats.p25.toFixed(2)}x-${peStats.p75.toFixed(2)}x, value ${round2(peStats.fair).toFixed(2)}.`);
+    reasons.push(`P/E: ${peStats.values} peers after removing extreme values (${pePositive} positive before the limit), median ${peStats.p50.toFixed(2)}x, 25th-75th ${peStats.p25.toFixed(2)}x-${peStats.p75.toFixed(2)}x, value ${round2(peStats.fair).toFixed(2)}.`);
   }
   if (pbStats) {
-    reasons.push(`P/B: ${pbStats.values} same-industry peers after removing extreme values (${pbPositive} positive before the limit), median ${pbStats.p50.toFixed(2)}x, 25th-75th ${pbStats.p25.toFixed(2)}x-${pbStats.p75.toFixed(2)}x, value ${round2(pbStats.fair).toFixed(2)}.`);
+    reasons.push(`P/B: ${pbStats.values} peers after removing extreme values (${pbPositive} positive before the limit), median ${pbStats.p50.toFixed(2)}x, 25th-75th ${pbStats.p25.toFixed(2)}x-${pbStats.p75.toFixed(2)}x, value ${round2(pbStats.fair).toFixed(2)}.`);
   }
 
   // Only one usable ratio: use it, confidence Low.
@@ -187,7 +317,7 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
     const stats = (peStats ?? pbStats)!;
     const name = peStats ? 'P/E' : 'P/B';
     reasons.push(`Only ${name} is usable, so confidence is low.`);
-    return {
+    return finalize({
       status: 'ok',
       fair: round2(stats.fair),
       low: round2(stats.low),
@@ -195,7 +325,7 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
       level,
       confidence: 'low',
       reasons,
-    };
+    });
   }
 
   const fairValue = (peStats.fair + pbStats.fair) / 2;
@@ -206,7 +336,7 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
   // Values differ by over 50% of their average: range_only, no fair value.
   if (spread != null && spread > 0.5) {
     reasons.push(`P/E value ${round2(peStats.fair).toFixed(2)} and P/B value ${round2(pbStats.fair).toFixed(2)} differ by ${(spread * 100).toFixed(1)}% of their average, over 50%. Only a range is shown, so confidence is low.`);
-    return {
+    return finalize({
       status: 'range_only',
       fair: null,
       low: round2(lowValue),
@@ -214,12 +344,12 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
       level,
       confidence: 'low',
       reasons,
-    };
+    });
   }
 
   reasons.push('Both P/E and P/B are usable, so confidence is medium.');
   reasons.push('Fair value is the average of the P/E and P/B values.');
-  return {
+  return finalize({
     status: 'ok',
     fair: round2(fairValue),
     low: round2(lowValue),
@@ -227,5 +357,5 @@ export function computeLevel3(input: Level3Input): FairValueLevelResult {
     level,
     confidence: 'medium',
     reasons,
-  };
+  });
 }

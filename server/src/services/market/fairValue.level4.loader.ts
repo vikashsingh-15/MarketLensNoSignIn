@@ -24,6 +24,7 @@ export async function loadLevel4InputFromYahoo(
   const history = await loadValuationHistory({ symbol: stock.symbol, exchange: stock.exchange || 'NSE' });
   const years: Level4Year[] = history.years.map((year) => ({
     periodEnd: isoDay(year.date),
+    accountingStandard: year.accountingStandard,
     profitToOwners: year.netIncome,
     ownersEquity: year.equity,
   }));
@@ -36,5 +37,7 @@ export async function loadLevel4InputFromYahoo(
     currency: history.currency,
     years,
     bookValuePerShare,
+    symbol: stock.symbol,
+    statementCurrency: history.currency,
   };
 }
